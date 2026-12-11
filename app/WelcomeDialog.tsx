@@ -1,7 +1,7 @@
 "use client";
 
 import * as Dialog from "@radix-ui/react-dialog";
-import { ConnectButton } from "@rainbow-me/rainbowkit";
+import { ConnectButton, useConnectModal } from "@rainbow-me/rainbowkit";
 import { useSignMessage } from "wagmi";
 import { useEffect, useRef, useState } from "react";
 import { walletSignIn } from "@/lib/agent-link";
@@ -31,6 +31,7 @@ export default function WelcomeDialog({ session }: { session: WalletSession }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { connectModalOpen } = useConnectModal();
   const { signMessageAsync } = useSignMessage();
 
   // Read on mount rather than in the initial state, because this is a client
@@ -59,10 +60,8 @@ export default function WelcomeDialog({ session }: { session: WalletSession }) {
     }
   };
 
-  // The wallet door's second half. ConnectButton only CONNECTS; an account needs
-  // the signature, so this watches for the address the connect modal produced and
-  // finishes the job. `busy` is read through a ref so a re-render mid-signature
-  // cannot start a second request or cancel the first.
+  // Once connected, the visitor can sign in with the displayed account. Guard
+  // against a second click while the wallet is handling the signature request.
   const running = useRef(false);
   function finishWalletSignin(address: string) {
     if (running.current) return;
@@ -85,8 +84,13 @@ export default function WelcomeDialog({ session }: { session: WalletSession }) {
       });
   }
 
+  // Give RainbowKit sole control of focus and pointer input while choosing a
+  // wallet. Keep the welcome step pending so the visitor can sign in or retry.
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => (next ? setOpen(true) : close())}>
+    <Dialog.Root
+      open={open && !connectModalOpen}
+      onOpenChange={(next) => (next ? setOpen(true) : close())}
+    >
       <Dialog.Portal>
         <Dialog.Overlay className="flow-backdrop" />
         <Dialog.Content aria-describedby="welcome-sub" className="flow-panel welcome-panel">

@@ -1088,21 +1088,6 @@ input[type="number"],
   animation: flow-backdrop-in var(--dur-2) var(--ease-out) both;
 }
 
-/* RainbowKit's connect modal sits at z-index 2147483646 and Privy's modal sits
-   around 999999, so the welcome panel must sit below both. The welcome panel is
-   the only .flow-panel that opens these modals, so this override is scoped to
-   it rather than lowering the whole .flow-panel / .flow-backdrop stack and
-   potentially breaking other dialogs. */
-.welcome-panel ~ .flow-backdrop {
-  z-index: 999989;
-  pointer-events: none;
-}
-
-.welcome-panel {
-  z-index: 999990;
-  pointer-events: auto;
-}
-
 .flow-panel {
   position: fixed;
   left: 50%;
