@@ -83,7 +83,10 @@ test("the x402 SDK knows each profile's chain, at the addresses we claim", () =>
     assert.equal(config.chain.id, profile.chainId);
     assert.equal(config.gatewayWallet.toLowerCase(), profile.gatewayWallet.toLowerCase());
     assert.equal(config.gatewayMinter.toLowerCase(), profile.gatewayMinter.toLowerCase());
-    assert.equal(config.usdc.toLowerCase(), profile.usdcAddress.toLowerCase());
+    const usdc = config.tokens.USDC;
+    assert.ok(usdc, `No USDC configured on ${profile.x402Chain}`);
+    assert.equal(usdc.address.toLowerCase(), profile.usdcAddress.toLowerCase());
+    assert.equal(usdc.decimals, 6);
     // Arc is domain 26 on both networks — the one value that does not vary.
     assert.equal(GATEWAY_DOMAINS[profile.x402Chain], 26);
   }
