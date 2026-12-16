@@ -66,13 +66,20 @@ export async function POST(request: Request) {
   return settleRecurringTabs(request);
 }
 
+// Bound per-run work and gas spend so a spammer deploying dummy tabs on the
+// permissionless factory cannot timeout the Vercel Hobby cron or drain the
+// settler wallet's USDC gas balance.
+const MAX_TABS_PER_RUN = 50;
+const MAX_SETTLEMENTS_PER_RUN = 20;
+
 async function settleRecurringTabs(request: Request) {
   const authError = authorize(request);
   if (authError) {
     return authError;
   }
 
-  const privateKey = normalizePrivateKey(process.env.RECURRING_SETTLER_PRIVATE_KEY ?? process.env.DEPLOYER_PRIVATE_KEY);
+  // Never fall back to DEPLOYER_PRIVATE_KEY — keep the hot settler key isolated.
+  const privateKey = normalizePrivateKey(process.env.RECURRING_SETTLER_PRIVATE_KEY);
   if (!privateKey) {
     return Response.json(
       { error: "Missing RECURRING_SETTLER_PRIVATE_KEY on the server." },
@@ -97,18 +104,30 @@ async function settleRecurringTabs(request: Request) {
       abi: recurringTabFactoryAbi,
       functionName: "nextTabId",
     });
-    const results: SettlementResult[] = [];
+    const url = new URL(request.url);
+    const startParam = url.searchParams.get("startTabId");
+    const startTabId = startParam && /^\d+$/.test(startParam) && BigInt(startParam) >= 1n ? BigInt(startParam) : 1n;
+    const endTabId =
+      startTabId + BigInt(MAX_TABS_PER_RUN) < nextTabId ? startTabId + BigInt(MAX_TABS_PER_RUN) : nextTabId;
 
-    for (let tabId = 1n; tabId < nextTabId; tabId++) {
-      results.push(await settleTab({ publicClient, walletClient, tabId }));
+    const results: SettlementResult[] = [];
+    let settledCount = 0;
+
+    for (let tabId = startTabId; tabId < endTabId; tabId++) {
+      if (settledCount >= MAX_SETTLEMENTS_PER_RUN) break;
+      const result = await settleTab({ publicClient, walletClient, tabId });
+      if (result.status === "settled") settledCount += 1;
+      results.push(result);
     }
 
     return Response.json({
       settledAt: new Date().toISOString(),
       factory: factoryAddress,
       settler: account.address,
+      startTabId: startTabId.toString(),
+      nextCursor: endTabId < nextTabId ? endTabId.toString() : null,
       checked: results.length,
-      settled: results.filter((result) => result.status === "settled").length,
+      settled: settledCount,
       skipped: results.filter((result) => result.status === "skipped").length,
       failed: results.filter((result) => result.status === "failed").length,
       results,

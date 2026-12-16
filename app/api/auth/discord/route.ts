@@ -46,9 +46,9 @@ export async function GET(request: NextRequest) {
   response.cookies.set(DISCORD_OAUTH_STATE_COOKIE, state, cookieOptions);
   response.cookies.set(DISCORD_OAUTH_VERIFIER_COOKIE, verifier, cookieOptions);
 
-  // Store returnTo path if present, so the callback can redirect there
+  // Store returnTo path if present and strictly same-origin relative.
   const returnTo = request.nextUrl.searchParams.get("returnTo");
-  if (returnTo && returnTo.startsWith("/")) {
+  if (returnTo && returnTo.startsWith("/") && !returnTo.startsWith("//") && !returnTo.startsWith("/\\")) {
     response.cookies.set("oauth_return_to", returnTo, cookieOptions);
   }
 

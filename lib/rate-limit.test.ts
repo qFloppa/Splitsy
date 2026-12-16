@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  callerIp,
   pinLockMs,
   pinRetryAfterMs,
   PIN_FREE_ATTEMPTS,
@@ -64,4 +65,24 @@ test("the wait expires once it has been served", () => {
     lastAtMs: now - PIN_BASE_DELAY_MS - 1,
   };
   assert.equal(pinRetryAfterMs(state, now), 0);
+});
+
+test("callerIp ignores spoofable cf-connecting-ip and prefers x-vercel-forwarded-for / x-real-ip", () => {
+  const req = new Request("https://splitsy.xyz/api/scout/scan", {
+    headers: {
+      "cf-connecting-ip": "1.2.3.4",
+      "x-vercel-forwarded-for": "203.0.113.10, 10.0.0.1",
+      "x-real-ip": "198.51.100.7",
+      "x-forwarded-for": "192.0.2.5",
+    },
+  });
+  assert.equal(callerIp(req), "203.0.113.10");
+
+  const reqNoVercel = new Request("https://splitsy.xyz/api/scout/scan", {
+    headers: {
+      "cf-connecting-ip": "1.2.3.4",
+      "x-real-ip": "198.51.100.7",
+    },
+  });
+  assert.equal(callerIp(reqNoVercel), "198.51.100.7");
 });

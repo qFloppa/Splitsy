@@ -136,6 +136,8 @@ contract BillSplitRegistry is ReentrancyGuard {
   error NothingToRefund(uint256 billId, address participant);
   /// @notice Thrown when refund conditions (escrowed, short, past due) are not met.
   error RefundConditionsNotMet(uint256 billId);
+  /// @notice Thrown when a third party tries to fund an escrowed bill after its due date.
+  error EscrowExpired(uint256 billId, uint64 dueDate);
   /// @notice Thrown when a signature deadline has passed.
   error SignatureExpired(uint256 deadline);
   /// @notice Thrown when signature verification fails.
@@ -259,10 +261,6 @@ contract BillSplitRegistry is ReentrancyGuard {
   ///      revisit that answer. See {bind}.
   address public immutable attester;
 
-  /// @notice EIP-712 domain separator for attester signatures.
-  /// @dev Distinct from HandleEscrow's domain so a redeploy cannot replay old signatures.
-  bytes32 public immutable DOMAIN_SEPARATOR;
-
   /// @notice EIP-712 typehash for Bind messages.
   bytes32 public constant BIND_TYPEHASH = keccak256(
     "Bind(bytes32 handleHash,address wallet,uint256 deadline)"
@@ -304,15 +302,21 @@ contract BillSplitRegistry is ReentrancyGuard {
     usdc = IERC20(usdc_);
     attester = attester_;
 
-    DOMAIN_SEPARATOR = keccak256(abi.encode(
-      keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
-      keccak256("Splitsy BillSplit"),
-      keccak256("1"),
-      block.chainid,
-      address(this)
-    ));
-
     emit RegistryDeployed(usdc_);
+  }
+
+  /// @notice EIP-712 domain separator for attester signatures, computed dynamically
+  ///         from `block.chainid` so a chain fork cannot replay old bindings.
+  function DOMAIN_SEPARATOR() public view returns (bytes32) {
+    return keccak256(
+      abi.encode(
+        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+        keccak256("Splitsy BillSplit"),
+        keccak256("1"),
+        block.chainid,
+        address(this)
+      )
+    );
   }
 
   /// @notice Creates a bill and records each participant's owed amount.
@@ -441,6 +445,13 @@ contract BillSplitRegistry is ReentrancyGuard {
   function payDebtFor(uint256 billId, address debtor, uint256 amount) external nonReentrant {
     if (debtor == address(0)) {
       revert InvalidConfiguration();
+    }
+
+    // Prevent a splitter or third party from front-running a payer's {refund} on a
+    // failed all-or-nothing bill by funding the missing shares after `dueDate`.
+    Bill storage bill = _billOrRevert(billId);
+    if (bill.escrowUntilFull && _isDue(bill)) {
+      revert EscrowExpired(billId, bill.dueDate);
     }
 
     _payDebt(billId, debtor, msg.sender, amount);
@@ -625,7 +636,7 @@ contract BillSplitRegistry is ReentrancyGuard {
     _requireAttester(
       keccak256(
         abi.encodePacked(
-          "\x19\x01", DOMAIN_SEPARATOR, keccak256(abi.encode(BIND_TYPEHASH, handleHash, wallet, deadline))
+          "\x19\x01", DOMAIN_SEPARATOR(), keccak256(abi.encode(BIND_TYPEHASH, handleHash, wallet, deadline))
         )
       ),
       signature

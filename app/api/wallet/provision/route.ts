@@ -15,6 +15,7 @@ import { verifyWalletUnlock, WALLET_UNLOCK_COOKIE } from "@/lib/session-core";
 import { setUserWallet } from "@/lib/users-repo";
 import { transferUsdc, walletProviderName } from "@/lib/wallet-provider";
 import { json } from "@/lib/wallet-gate";
+import { checkProvisionUserLimit } from "@/lib/rate-limit";
 import type { IdentityProvider } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -125,7 +126,11 @@ export async function POST(request: Request) {
     // ── Phase 1: mint ──────────────────────────────────────────────────────────
     // Nothing is recorded here, so an abandoned attempt costs an empty Privy
     // wallet that no row references and nothing can route money to.
+    // Rate-limited per user so a session cannot mint unlimited orphaned quorums/wallets.
     if (body.signature === undefined) {
+      if (!(await checkProvisionUserLimit(user.id))) {
+        return json({ error: "Too many wallet setup attempts. Please wait and try again." }, 429);
+      }
       // The owner quorum, from keys only the browser has held. Threshold 1, so
       // either the passkey or the recovery password signs alone.
       const ownerQuorumId = await createOwnerQuorum(

@@ -33,6 +33,20 @@ export async function readOtp(email: string): Promise<StoredOtp | null> {
   return (data as StoredOtp) ?? null;
 }
 
+// Atomically claim one verification attempt via Postgres row lock so concurrent
+// POSTs cannot race past the max-attempt lockout. Returns null when no row exists
+// or the attempt cap has already been reached.
+export async function takeOtpAttempt(email: string, maxAttempts: number): Promise<StoredOtp | null> {
+  const client = requireClient();
+  const { data, error } = await client.rpc("take_email_otp_attempt", {
+    p_email: email,
+    p_max_attempts: maxAttempts,
+  });
+  if (error) throw new Error(`Failed to consume OTP attempt: ${error.message}`);
+  const row = Array.isArray(data) ? data[0] : data;
+  return (row as StoredOtp) ?? null;
+}
+
 export async function bumpOtpAttempts(email: string, attempts: number): Promise<void> {
   const client = requireClient();
   const { error } = await client.from("email_otps").update({ attempts }).eq("email", email);

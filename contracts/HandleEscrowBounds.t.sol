@@ -213,6 +213,11 @@ contract HandleEscrowBoundsTest is Test {
     new HandleEscrow(address(usdc), ATTESTER, 0, CAP);
   }
 
+  function test_holdWindowAboveMaxIsRejected() public {
+    vm.expectRevert(HandleEscrow.InvalidConfiguration.selector);
+    new HandleEscrow(address(usdc), ATTESTER, 365 days + 1, CAP);
+  }
+
   function test_zeroCeilingIsRejected() public {
     vm.expectRevert(HandleEscrow.InvalidConfiguration.selector);
     new HandleEscrow(address(usdc), ATTESTER, HOLD_WINDOW, 0);

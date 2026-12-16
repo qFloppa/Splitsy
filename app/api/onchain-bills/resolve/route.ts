@@ -4,6 +4,7 @@ import { normalizePendingHandle } from "@/lib/pending-wallets-repo";
 // submits and the route that accepts can't drift. Still mirrored inline in
 // HomeClient's HandleField.
 import { validHandle } from "@/lib/iou";
+import { callerIp, checkResolveIpLimit } from "@/lib/rate-limit";
 import type { IdentityProvider } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -13,6 +14,11 @@ const PROVIDERS: IdentityProvider[] = ["x", "discord", "email"];
 const MAX_PARTICIPANTS = 20;
 
 export async function POST(request: Request) {
+  const ip = callerIp(request);
+  if (!(await checkResolveIpLimit(ip))) {
+    return Response.json({ error: "Too many handle lookups. Wait a minute." }, { status: 429 });
+  }
+
   const body = (await request.json().catch(() => null)) as {
     participants?: { provider?: unknown; handle?: unknown }[];
     mint?: unknown;

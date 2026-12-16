@@ -5,9 +5,34 @@ import { triggerAutopay } from "@/lib/autopay-trigger";
 import { getOnchainBillPreimage, publishOnchainBillPreimage } from "@/lib/onchain-bill-preimage-repo";
 import { isShareToken } from "@/lib/pay-link";
 import { ARC } from "@/lib/arc-chain";
+import { callerIp, checkPreimageIpLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const MAX_RECEIPT_BYTES = 12 * 1024 * 1024;
+const MAX_RECEIPT_BASE64_CHARS = Math.ceil((MAX_RECEIPT_BYTES * 4) / 3) + 16;
+
+function isSupportedImageBytes(bytes: Uint8Array): boolean {
+  if (bytes.length < 12) return false;
+  // JPEG (FF D8 FF)
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return true;
+  // PNG (89 50 4E 47 0D 0A 1A 0A)
+  if (
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+  ) return true;
+  // GIF (GIF87a / GIF89a)
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return true;
+  // WebP (RIFF....WEBP)
+  if (
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) return true;
+  // HEIC/HEIF/AVIF (ISO BMFF "ftyp" box at offset 4)
+  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) return true;
+  return false;
+}
 
 // Minimal read-only view of BillSplitRegistry.getBill — just enough to pull the
 // committed metadataHash the server validates a submitted preimage against.
@@ -68,6 +93,11 @@ export async function GET(request: Request) {
 // Arc and refuses to store anything that doesn't match, so a stored record is
 // always genuine.
 export async function POST(request: Request) {
+  const ip = callerIp(request);
+  if (!(await checkPreimageIpLimit(ip))) {
+    return Response.json({ error: "Too many publish requests. Wait a minute." }, { status: 429 });
+  }
+
   const body = (await request.json().catch(() => null)) as {
     registryAddress?: unknown;
     billId?: unknown;
@@ -100,6 +130,12 @@ export async function POST(request: Request) {
   } = body;
   if (!isAddress(registryAddress) || !isBillId(billId)) {
     return Response.json({ error: "registryAddress and billId are required" }, { status: 400 });
+  }
+  // Only accept preimages for this deployment's BillSplitRegistry; refusing
+  // arbitrary contract addresses prevents attackers from using a mock contract
+  // to upload arbitrary files to Supabase Storage.
+  if (registryAddress.toLowerCase() !== REGISTRY_ADDRESS.toLowerCase()) {
+    return Response.json({ error: "Unsupported registry address" }, { status: 400 });
   }
   if (
     typeof merchant !== "string" ||
@@ -142,7 +178,18 @@ export async function POST(request: Request) {
   if (Boolean(receiptHash) !== Boolean(receiptImageBase64)) {
     return Response.json({ error: "receiptHash and receiptImageBase64 must be provided together" }, { status: 400 });
   }
+  if (receiptImageBase64 && receiptImageBase64.length > MAX_RECEIPT_BASE64_CHARS) {
+    return Response.json({ error: "Receipt image is too large (max 12 MB)." }, { status: 413 });
+  }
   const receiptBytes = receiptImageBase64 ? new Uint8Array(Buffer.from(receiptImageBase64, "base64")) : null;
+  if (receiptBytes) {
+    if (receiptBytes.byteLength > MAX_RECEIPT_BYTES) {
+      return Response.json({ error: "Receipt image is too large (max 12 MB)." }, { status: 413 });
+    }
+    if (!isSupportedImageBytes(receiptBytes)) {
+      return Response.json({ error: "Receipt attachment must be a valid image (JPEG, PNG, WebP, GIF, or HEIC)." }, { status: 400 });
+    }
+  }
 
   // Read the committed hash straight from Arc — never trust a client-sent hash.
   let onchainHash: `0x${string}`;

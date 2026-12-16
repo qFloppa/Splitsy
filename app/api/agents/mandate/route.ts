@@ -21,6 +21,7 @@ import { userSignedLeg, type UserSignedBody } from "@/lib/user-signed";
 import { executeContract, InsufficientFundsError } from "@/lib/wallet-provider";
 import { encodeAuthorizeCollect, encodeRevokeCollect } from "@/lib/registry-calldata";
 import { getSessionUser } from "@/lib/session";
+import { requireWalletUnlocked } from "@/lib/wallet-gate";
 import { getUsersByWallets } from "@/lib/users-repo";
 
 export const runtime = "nodejs";
@@ -88,6 +89,13 @@ export async function POST(request: Request) {
   }
   const billId = BigInt(String(raw.billId));
   const authorized = raw.authorized === true;
+
+  // Asymmetric PIN gate: revoking a collect mandate stays PIN-free so a user
+  // can always withdraw consent immediately; granting one requires an unlocked wallet.
+  if (authorized) {
+    const locked = await requireWalletUnlocked(user);
+    if (locked) return locked;
+  }
 
   // The contract enforces participant-only itself, so there is no authorization
   // to re-implement here — only the signer to get right, and that comes from the

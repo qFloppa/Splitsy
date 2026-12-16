@@ -1554,6 +1554,26 @@ contract BillSplitRegistryTest is Test {
     );
   }
 
+  function testDomainSeparatorTracksChainIdOnFork() public {
+    bytes32 before = registry.DOMAIN_SEPARATOR();
+    vm.chainId(block.chainid + 1);
+    assertTrue(registry.DOMAIN_SEPARATOR() != before, "domain separator must reflect chainId change");
+  }
+
+  function testPayDebtForRevertsOnExpiredEscrowBill() public {
+    uint64 due = _due();
+    _createBillWith(due, true);
+
+    vm.prank(alice);
+    registry.payDebt(BILL_ID, ALICE_OWED);
+
+    vm.warp(uint256(due));
+
+    vm.prank(splitter);
+    vm.expectRevert(abi.encodeWithSelector(BillSplitRegistry.EscrowExpired.selector, BILL_ID, due));
+    registry.payDebtFor(BILL_ID, bob, BOB_OWED);
+  }
+
   function _domain(string memory name, address verifyingContract) private view returns (bytes32) {
     return keccak256(abi.encode(
       keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),

@@ -65,6 +65,14 @@ const EMAIL_WINDOW_SECONDS = 60;
 const EMAIL_MAX_ATTEMPTS = 3;
 const IP_WINDOW_SECONDS = 60;
 const IP_MAX_ATTEMPTS = 10;
+const OTP_VERIFY_IP_WINDOW_SECONDS = 60;
+const OTP_VERIFY_IP_MAX_ATTEMPTS = 15;
+const RESOLVE_IP_WINDOW_SECONDS = 60;
+const RESOLVE_IP_MAX_ATTEMPTS = 30;
+const PREIMAGE_IP_WINDOW_SECONDS = 60;
+const PREIMAGE_IP_MAX_ATTEMPTS = 15;
+const PROVISION_USER_WINDOW_SECONDS = 3600;
+const PROVISION_USER_MAX_ATTEMPTS = 10;
 
 // The public receipt scan. Each one can reach a paid model, so the cap is a
 // spend ceiling per address rather than an abuse heuristic — see
@@ -140,6 +148,22 @@ export async function checkScanIpLimit(ip: string): Promise<boolean> {
   return allowed(await bump(`scan-ip:${ip}`, SCAN_WINDOW_SECONDS), SCAN_MAX_PER_IP);
 }
 
+export async function checkOtpVerifyIpLimit(ip: string): Promise<boolean> {
+  return allowed(await bump(`otp-verify-ip:${ip}`, OTP_VERIFY_IP_WINDOW_SECONDS), OTP_VERIFY_IP_MAX_ATTEMPTS);
+}
+
+export async function checkResolveIpLimit(ip: string): Promise<boolean> {
+  return allowed(await bump(`resolve-ip:${ip}`, RESOLVE_IP_WINDOW_SECONDS), RESOLVE_IP_MAX_ATTEMPTS);
+}
+
+export async function checkPreimageIpLimit(ip: string): Promise<boolean> {
+  return allowed(await bump(`preimage-ip:${ip}`, PREIMAGE_IP_WINDOW_SECONDS), PREIMAGE_IP_MAX_ATTEMPTS);
+}
+
+export async function checkProvisionUserLimit(userId: string): Promise<boolean> {
+  return allowed(await bump(`provision-user:${userId}`, PROVISION_USER_WINDOW_SECONDS), PROVISION_USER_MAX_ATTEMPTS);
+}
+
 /**
  * Milliseconds before this user may try their PIN again; 0 means now.
  *
@@ -170,16 +194,14 @@ export async function clearPinFailures(userId: string): Promise<void> {
 /**
  * The caller's address, for the gates keyed on one.
  *
- * `cf-connecting-ip` first because Cloudflare sets it and a client cannot; the
- * LEFTMOST `x-forwarded-for` entry is the client's own claim, which is why this
- * is a rate-limit key and never an authorization input. An empty result is
- * counted under its own key rather than skipped — a request with no discernible
- * address still gets a share, not a bypass.
+ * On Vercel (with Cloudflare DNS-only / unproxied), `x-vercel-forwarded-for`
+ * and `x-real-ip` are set by Vercel's edge and cannot be spoofed by clients,
+ * whereas `cf-connecting-ip` WOULD be spoofable if Cloudflare is not proxying.
+ * Prefer Vercel's edge headers first, falling back to `x-forwarded-for`.
  */
 export function callerIp(request: Request): string {
-  return (
-    request.headers.get("cf-connecting-ip") ??
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-    "unknown"
-  );
+  const vercelForwarded = request.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim();
+  const realIp = request.headers.get("x-real-ip")?.trim();
+  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  return vercelForwarded || realIp || forwarded || "unknown";
 }

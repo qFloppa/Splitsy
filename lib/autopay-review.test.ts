@@ -228,7 +228,8 @@ test("the prompt states the units and asks for no line items", async () => {
       ),
     ),
   );
-  const prompt = JSON.parse(body).contents[0].parts[0].text as string;
+  const parsed = JSON.parse(body);
+  const prompt = (parsed.systemInstruction?.parts?.[0]?.text ?? parsed.contents[0].parts[0].text) as string;
   assert.match(prompt, /in USDC/);
   assert.match(prompt, /There are no line items/);
   // An uneven share is the point of the app; the prompt must not treat it as suspect on its own.

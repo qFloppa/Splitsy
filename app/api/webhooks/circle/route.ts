@@ -2,7 +2,8 @@ import { after } from "next/server";
 import { verifyCircleSignature, type CircleNotification } from "@/lib/circle-webhook";
 import { confirmDebtPaidByTxId, revertDebtByTxId, recordWebhookEvent } from "@/lib/bills-repo";
 import { parseDebtPaidLog, recordExternalPaidFeedbackSafely } from "@/lib/erc8004";
-import { parseBillCreatedLog } from "@/lib/arc-read";
+import { parseBillCreatedLog, REGISTRY_ADDRESS } from "@/lib/arc-read";
+import { ARC } from "@/lib/arc-chain";
 import { triggerAutopay } from "@/lib/autopay-trigger";
 
 export const runtime = "nodejs";
@@ -69,6 +70,16 @@ export async function POST(request: Request) {
   // Runs in after() so a slow chain of register + giveFeedback txs never holds
   // the webhook ack open (Circle would retry on a timeout).
   if (event.notificationType === "contracts.eventLog") {
+    const eventContract = event.notification.contractAddress?.toLowerCase();
+    const eventChain = event.notification.blockchain;
+    if (
+      !eventContract ||
+      eventContract !== REGISTRY_ADDRESS.toLowerCase() ||
+      (eventChain && eventChain !== ARC.dcwBlockchain)
+    ) {
+      return Response.json({ ok: true, ignored: "contract_or_network_mismatch" });
+    }
+
     const log = parseDebtPaidLog(event.notification.topics ?? [], event.notification.data ?? "0x");
     const paymentTxHash = event.notification.txHash ?? null;
     // Diagnostic: one line that shows exactly how this event was interpreted.

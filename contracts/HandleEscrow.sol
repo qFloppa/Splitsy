@@ -139,6 +139,9 @@ contract HandleEscrow is ReentrancyGuard {
   /// @notice Rolling 24h ceiling on released USDC, in the token's own units.
   uint128 public immutable maxReleasePerDay;
 
+  /// @notice Maximum allowed hold window (prevents uint64 expiry truncation).
+  uint256 public constant MAX_HOLD_WINDOW = 365 days;
+
   /// @notice EIP-712 type hash for a release authorisation.
   bytes32 public constant RELEASE_TYPEHASH = keccak256("Release(uint256 id,address to,uint256 deadline)");
 
@@ -166,7 +169,13 @@ contract HandleEscrow is ReentrancyGuard {
   /// @param holdWindow_ Seconds a deposit stays releasable; must be non-zero.
   /// @param maxReleasePerDay_ Rolling 24h release ceiling; must be non-zero.
   constructor(address usdc_, address attester_, uint256 holdWindow_, uint128 maxReleasePerDay_) {
-    if (usdc_ == address(0) || attester_ == address(0) || holdWindow_ == 0 || maxReleasePerDay_ == 0) {
+    if (
+      usdc_ == address(0) ||
+      attester_ == address(0) ||
+      holdWindow_ == 0 ||
+      holdWindow_ > MAX_HOLD_WINDOW ||
+      maxReleasePerDay_ == 0
+    ) {
       revert InvalidConfiguration();
     }
     usdc = IERC20(usdc_);

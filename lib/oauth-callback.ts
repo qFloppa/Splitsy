@@ -28,6 +28,22 @@ export type NormalizedProfile = {
 // and return a redirect into the app carrying the signed session cookie. On a DB
 // failure returns an error page instead. Debt-linking and the Circle stack's
 // wallet provisioning are best-effort and never block login.
+// Only allow strictly relative same-origin paths (blocks "//evil.com", "/\evil.com", etc.).
+export function safeReturnTo(value: string | null | undefined, origin?: string): string {
+  if (!value || !value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) {
+    return "/app";
+  }
+  if (origin) {
+    try {
+      const resolved = new URL(value, origin);
+      if (resolved.origin !== origin) return "/app";
+    } catch {
+      return "/app";
+    }
+  }
+  return value;
+}
+
 export async function finishProviderLogin(params: {
   provider: AccountProvider;
   profile: NormalizedProfile;
@@ -184,7 +200,7 @@ export async function finishProviderLogin(params: {
     }
   }
 
-  const redirectPath = returnTo && returnTo.startsWith("/") ? returnTo : "/app";
+  const redirectPath = safeReturnTo(returnTo, request.nextUrl.origin);
   const response =
     mode === "json"
       ? NextResponse.json({ ok: true })

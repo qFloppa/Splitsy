@@ -18,7 +18,7 @@
 -- directly.
 --
 -- IDEMPOTENT. Every statement is `if not exists` / `or replace`, so a partial run
--- can be re-run. It creates nothing and drops nothing outside these 17 tables.
+-- can be re-run. It creates nothing and drops nothing outside these 18 tables.
 --
 -- RLS IS ON FOR EVERY TABLE, WITH NO POLICIES. That is deliberate and it is the
 -- whole authorization story at the database layer: anon and authenticated can read
@@ -56,6 +56,18 @@ create table if not exists users (
 );
 
 create index if not exists idx_users_provider_handle on users (provider, lower(handle));
+
+-- First-login handle ownership table (from schema-handle-claims.sql). Keeps a
+-- renamed or re-registered handle from misdirecting escrow releases or slot refunds.
+create table if not exists handle_claims (
+  provider   text not null,
+  handle     text not null,
+  user_id    uuid not null references users (id) on delete cascade,
+  claimed_at timestamptz not null default now(),
+  primary key (provider, handle)
+);
+
+create index if not exists idx_handle_claims_user on handle_claims (user_id);
 
 comment on column users.sessions_valid_from is
   'Sessions issued before this instant are rejected. Set by POST /api/auth/logout; '
@@ -112,6 +124,24 @@ create table if not exists email_otps (
 );
 
 create index if not exists idx_email_otps_expires on email_otps (expires_at);
+
+-- Atomically consume one verification attempt for an email OTP before hash
+-- verification, preventing concurrent requests from racing past the attempt cap.
+create or replace function take_email_otp_attempt(p_email text, p_max_attempts int)
+returns table (email text, code_hash text, expires_at timestamptz, attempts int)
+language sql
+security definer
+set search_path = public
+as $$
+  update email_otps e
+     set attempts = e.attempts + 1
+   where e.email = p_email
+     and e.attempts < p_max_attempts
+  returning e.email, e.code_hash, e.expires_at, e.attempts;
+$$;
+
+revoke execute on function take_email_otp_attempt(text, int) from public, anon, authenticated;
+grant execute on function take_email_otp_attempt(text, int) to service_role;
 
 -- Durable counters for every gate that has to hold ACROSS requests: the wallet
 -- PIN, the public receipt scan, and the email-OTP send. See schema-rate-limits.sql
@@ -300,18 +330,32 @@ create table if not exists escrow_deposits (
   handle            text not null,
   depositor_address text not null,
   amount_usdc       numeric(20,6) not null,
-  status            text not null default 'open' check (status in ('open','released')),
+  status            text not null default 'open' check (status in ('open','released','reclaimed')),
   tx_hash           text,
   release_tx_hash   text,
+  reclaim_tx_hash   text,
   created_at        timestamptz not null default now(),
   released_at       timestamptz,
+  reclaimed_at      timestamptz,
   primary key (escrow_address, deposit_id)
 );
+
+-- Ensure existing projects applying schema-mainnet.sql idempotently also receive
+-- the reclaim constraint and columns.
+alter table escrow_deposits drop constraint if exists escrow_deposits_status_check;
+alter table escrow_deposits
+  add constraint escrow_deposits_status_check
+  check (status in ('open','released','reclaimed'));
+alter table escrow_deposits add column if not exists reclaim_tx_hash text;
+alter table escrow_deposits add column if not exists reclaimed_at timestamptz;
 
 -- The lookup the sign-in path makes on every login: "is anything waiting for this
 -- handle". Partial, because a released deposit is never looked up again.
 create index if not exists idx_escrow_deposits_open
   on escrow_deposits (provider, handle) where status = 'open';
+
+create index if not exists idx_escrow_deposits_stale
+  on escrow_deposits (created_at) where status = 'open';
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- 6. ERC-8004 payment reputation
@@ -490,6 +534,7 @@ create index if not exists idx_iou_journal_deposit on iou_journal (escrow_addres
 -- either way. This list is the assertion.
 
 alter table users                  enable row level security;
+alter table handle_claims          enable row level security;
 alter table bills                  enable row level security;
 alter table bill_debts             enable row level security;
 alter table email_otps             enable row level security;
@@ -520,10 +565,11 @@ alter table iou_journal            enable row level security;
 --     from pg_class c join pg_namespace n on n.oid = c.relnamespace
 --    where n.nspname = 'public' and c.relkind = 'r';
 --
--- Expected: tables 17, rls_on 17, policies 0.
+-- Expected: tables 18, rls_on 18, policies 0.
 --
---   select to_regproc('public.bump_rate_limit(text,int)') is not null as bump_fn,
---          to_regproc('public.peek_rate_limit(text)')     is not null as peek_fn,
---          to_regproc('public.clear_rate_limit(text)')    is not null as clear_fn;
+--   select to_regproc('public.bump_rate_limit(text,int)')        is not null as bump_fn,
+--          to_regproc('public.peek_rate_limit(text)')            is not null as peek_fn,
+--          to_regproc('public.clear_rate_limit(text)')           is not null as clear_fn,
+--          to_regproc('public.take_email_otp_attempt(text,int)') is not null as otp_fn;
 --
--- All three must be true, or every rate-limited route fails closed by design.
+-- All four must be true, or every rate-limited / OTP route fails closed by design.

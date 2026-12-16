@@ -1,7 +1,7 @@
 import { getBillsOnchain, getBillPaymentsOnchain } from "@/lib/arc-read";
 import { archiveRows, archiveTotals } from "@/lib/iou-archive";
 import { getDepositStanding, insertIou, listIousForWallets } from "@/lib/iou-journal-repo";
-import { getSessionUser } from "@/lib/session";
+import { getProvenWalletAccount, getSessionUser } from "@/lib/session";
 import { getSlotWalletsForUser } from "@/lib/pending-wallets-repo";
 import { getUsersByWallets } from "@/lib/users-repo";
 
@@ -31,24 +31,42 @@ const ADDR_RE = /^0x[a-fA-F0-9]{40}$/;
 const KIND = new Set(["ask", "settle"]);
 const STATUS = new Set(["open", "escrowed"]);
 
-// The route's own wallet set, mirroring app/api/dashboard's parseWallets: the
-// session wallet plus any the client names (a non-custodial user has no social
-// session, and a dual-identity user's browser-wallet IOUs would be invisible), plus
-// the SLOT, which the client cannot know about. Signature-only — every wallet here
-// is an address whose PUBLIC history is being read.
-function parseWallets(url: URL, sessionWallet: string | null, extra: string[] = []): string[] {
-  const raw = (url.searchParams.get("wallets") ?? "").split(",");
-  const fromQuery = raw.map((w) => w.trim().toLowerCase()).filter((w) => ADDR_RE.test(w));
-  const base = fromQuery.length > 0 ? fromQuery : sessionWallet ? [sessionWallet.toLowerCase()] : [];
-  const all = [...base, ...extra.map((w) => w.trim().toLowerCase()).filter((w) => ADDR_RE.test(w))];
-  return [...new Set(all)];
-}
-
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const user = await getSessionUser();
-  const slots = user ? await getSlotWalletsForUser(user).catch(() => []) : [];
-  const wallets = parseWallets(url, user?.wallet_address ?? null, slots.map((s) => s.wallet_address));
+  if (!user) return Response.json({ rows: [], settledUsd: 0, count: 0 });
+
+  const slots = await getSlotWalletsForUser(user).catch(() => []);
+  const requested = (url.searchParams.get("wallets") ?? "")
+    .split(",")
+    .map((w) => w.trim().toLowerCase())
+    .filter((w) => ADDR_RE.test(w));
+
+  // Scope reads strictly to wallets proven to belong to this session:
+  // the user's own wallet (or wallet-provider address), their owned slots, and
+  // any connected browser wallet backed by the signed WALLET_PROOF_COOKIE.
+  // Prevents unauthenticated/cross-user scraping of private IOU notes & labels.
+  const allowedSet = new Set<string>();
+  if (user.wallet_address && ADDR_RE.test(user.wallet_address)) {
+    allowedSet.add(user.wallet_address.toLowerCase());
+  }
+  if (user.provider === "wallet" && ADDR_RE.test(user.provider_user_id)) {
+    allowedSet.add(user.provider_user_id.toLowerCase());
+  }
+  for (const s of slots) {
+    if (ADDR_RE.test(s.wallet_address)) allowedSet.add(s.wallet_address.toLowerCase());
+  }
+  for (const w of requested) {
+    if (!allowedSet.has(w)) {
+      const proven = await getProvenWalletAccount(user.id, w).catch(() => null);
+      if (proven) allowedSet.add(w);
+    }
+  }
+
+  const wallets =
+    requested.length > 0
+      ? [...new Set([...requested.filter((w) => allowedSet.has(w)), ...slots.map((s) => s.wallet_address.toLowerCase()).filter((w) => ADDR_RE.test(w))])]
+      : [...allowedSet];
   if (wallets.length === 0) return Response.json({ rows: [], settledUsd: 0, count: 0 });
 
   let journal;
@@ -113,13 +131,24 @@ export async function POST(request: Request) {
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body) return Response.json({ error: "Invalid JSON body" }, { status: 400 });
 
-  // The signer comes from the SESSION. A browser-wallet-only user has no social
-  // session, so `wallet` is the address they name — validated as an address and
-  // used only to scope a read back.
-  const signerAddress =
-    user.provider === "wallet" && typeof body.signerAddress === "string" && ADDR_RE.test(body.signerAddress)
-      ? body.signerAddress.toLowerCase()
-      : (user.wallet_address ?? "").toLowerCase();
+  // The signer ALWAYS comes from the verified session (or signed wallet proof
+  // cookie when a social user submits via their proven browser wallet), never
+  // from an unverified body.signerAddress.
+  let signerAddress = "";
+  if (user.provider === "wallet" && ADDR_RE.test(user.provider_user_id)) {
+    signerAddress = user.provider_user_id.toLowerCase();
+  } else if (typeof body.signerAddress === "string" && ADDR_RE.test(body.signerAddress)) {
+    const candidate = body.signerAddress.toLowerCase();
+    if (user.wallet_address && candidate === user.wallet_address.toLowerCase()) {
+      signerAddress = candidate;
+    } else {
+      const proven = await getProvenWalletAccount(user.id, candidate).catch(() => null);
+      if (proven) signerAddress = candidate;
+    }
+  }
+  if (!signerAddress) {
+    signerAddress = (user.wallet_address ?? "").toLowerCase();
+  }
   if (!signerAddress) return Response.json({ error: "No wallet to record this against." }, { status: 400 });
 
   const kind = String(body.kind ?? "");

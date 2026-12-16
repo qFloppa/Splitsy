@@ -43,6 +43,11 @@ contract RecurringTab is ReentrancyGuard {
   error OnlyRecipient();
   /// @notice Thrown when settlement is attempted after the schedule is complete.
   error TabComplete();
+  /// @notice Thrown when a tab's member list exceeds {MAX_MEMBERS}.
+  error TooManyMembers(uint256 provided, uint256 maximum);
+
+  /// @notice Maximum number of members permitted in a single recurring tab.
+  uint256 public constant MAX_MEMBERS = 256;
 
   /// @notice Emitted for each member processed during a settlement (success flags collection).
   event MemberSettled(uint256 indexed tabId, address indexed member, uint256 amount, bool success);
@@ -101,6 +106,10 @@ contract RecurringTab is ReentrancyGuard {
     uint256[] memory fixedShares_
   ) {
     uint256 memberTotal = members_.length;
+
+    if (memberTotal > MAX_MEMBERS) {
+      revert TooManyMembers(memberTotal, MAX_MEMBERS);
+    }
 
     if (
       usdc_ == address(0) ||
@@ -290,9 +299,10 @@ contract RecurringTab is ReentrancyGuard {
       emit SettlementShortfall(tabId, member);
     }
 
-    // Effects before interaction: record the collection and log it, then pull.
+    // Effects before interaction: record the collection, then attempt the pull.
+    // Using trySafeTransferFrom ensures a single blacklisted USDC holder cannot
+    // permanently DoS settlement for all other members in the tab.
     totalSettledByMember[member] = settledSoFar + collectibleAmount;
-    emit MemberSettled(tabId, member, collectibleAmount, true);
 
     // `from` is a member rather than msg.sender by design: this is pull-based
     // recurring billing. It is safe because members and shares are immutable,
@@ -300,7 +310,14 @@ contract RecurringTab is ReentrancyGuard {
     // at fixedShare*maxSettlements, and funds can only ever leave to the immutable
     // recipient.
     // slither-disable-next-line arbitrary-send-erc20
-    usdc.safeTransferFrom(member, address(this), collectibleAmount);
+    if (!usdc.trySafeTransferFrom(member, address(this), collectibleAmount)) {
+      totalSettledByMember[member] = settledSoFar;
+      emit SettlementShortfall(tabId, member);
+      emit MemberSettled(tabId, member, 0, false);
+      return (0, true);
+    }
+
+    emit MemberSettled(tabId, member, collectibleAmount, true);
 
     return (collectibleAmount, true);
   }

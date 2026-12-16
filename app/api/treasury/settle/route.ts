@@ -41,6 +41,9 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const ARC_USDC_ADDRESS = ARC.usdcAddress;
+// Matches BillSplitRegistry.MAX_BATCH (64) so a wallet spammed with >64 tiny
+// bills can still settle in batches instead of reverting with BatchTooLarge.
+const MAX_BATCH = 64;
 
 const usdc = (v: bigint) => (Number(v) / 1e6).toString();
 
@@ -83,7 +86,7 @@ export async function POST(request: Request) {
     getBillsOnchain([...createdIds]),
   ]);
 
-  const payLegs = owedIds.flatMap((billId, i) => {
+  const allPayLegs = owedIds.flatMap((billId, i) => {
     const p = parts[i];
     const splitter = owedBills[i]?.splitter;
     // Unreadable bill: we cannot say whose debt this is, so it cannot be
@@ -98,13 +101,19 @@ export async function POST(request: Request) {
   // so one escrowed bill would take the whole batch down. A short escrowed bill
   // past its deadline has failed and never becomes claimable; its money leaves
   // through the payers' refund, not through here.
-  const claimLegs = collect
+  const allClaimLegs = collect
     ? createdBills.flatMap((b) => {
         if (!b) return [];
         const claimable = claimableNow(b);
         return claimable > 0n ? [{ billId: b.billId, amount: claimable }] : [];
       })
     : [];
+
+  // Cap each array at BillSplitRegistry.MAX_BATCH (64). Any overflow stays
+  // settled on a follow-up press rather than reverting the whole call.
+  const payLegs = allPayLegs.slice(0, MAX_BATCH);
+  const claimLegs = allClaimLegs.slice(0, MAX_BATCH);
+  const hasMoreBatches = allPayLegs.length > MAX_BATCH || allClaimLegs.length > MAX_BATCH;
 
   if (payLegs.length === 0 && claimLegs.length === 0) {
     const narrowed = selected !== null || !collect;
@@ -247,6 +256,7 @@ export async function POST(request: Request) {
   return Response.json({
     ok: true,
     txHash: tx.txHash,
+    ...(hasMoreBatches ? { hasMore: true } : {}),
     paid: payLegs.map((l) => ({ billId: l.billId.toString(), amountUsdc: usdc(l.amount) })),
     claimed: claimLegs.map((l) => ({ billId: l.billId.toString(), amountUsdc: usdc(l.amount) })),
   });

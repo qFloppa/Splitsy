@@ -348,10 +348,94 @@ contract RecurringTabTest is Test {
     factory.createTab(owner, INTERVAL, MAX_SETTLEMENTS, members, shares);
   }
 
+  function testBlacklistedMemberDoesNotBlockOtherMembers() public {
+    BlacklistableUSDC blUsdc = new BlacklistableUSDC();
+    RecurringTabFactory blFactory = new RecurringTabFactory(address(blUsdc));
+
+    address[] memory members = new address[](2);
+    members[0] = alice;
+    members[1] = bob;
+    uint256[] memory shares = new uint256[](2);
+    shares[0] = ALICE_SHARE;
+    shares[1] = BOB_SHARE;
+
+    (, address blTabAddr) = blFactory.createTab(owner, INTERVAL, MAX_SETTLEMENTS, members, shares);
+    RecurringTab blTab = RecurringTab(blTabAddr);
+
+    blUsdc.mint(alice, 1_000e6);
+    blUsdc.mint(bob, 1_000e6);
+    vm.prank(alice);
+    blUsdc.approve(blTabAddr, type(uint256).max);
+    vm.prank(bob);
+    blUsdc.approve(blTabAddr, type(uint256).max);
+
+    blUsdc.blacklist(alice);
+    vm.warp(block.timestamp + INTERVAL);
+
+    blTab.settleTab();
+
+    assertEq(blTab.totalSettledByMember(alice), 0);
+    assertEq(blTab.totalSettledByMember(bob), BOB_SHARE);
+    assertEq(blTab.claimable(), BOB_SHARE);
+  }
+
+  function testFactoryRejectsTooManyMembers() public {
+    uint256 tooMany = tab.MAX_MEMBERS() + 1;
+    address[] memory members = new address[](tooMany);
+    uint256[] memory shares = new uint256[](tooMany);
+    for (uint256 i = 0; i < tooMany; ++i) {
+      members[i] = address(uint160(i + 1));
+      shares[i] = 1e6;
+    }
+
+    vm.expectRevert(abi.encodeWithSelector(RecurringTab.TooManyMembers.selector, tooMany, tab.MAX_MEMBERS()));
+    factory.createTab(owner, INTERVAL, MAX_SETTLEMENTS, members, shares);
+  }
+
   function _fundAndApprove(address account, uint256 amount) private {
     usdc.mint(account, amount);
 
     vm.prank(account);
     usdc.approve(address(tab), type(uint256).max);
+  }
+}
+
+contract BlacklistableUSDC {
+  mapping(address => uint256) public balanceOf;
+  mapping(address => mapping(address => uint256)) public allowance;
+  mapping(address => bool) public isBlacklisted;
+
+  function mint(address to, uint256 amount) external {
+    balanceOf[to] += amount;
+  }
+
+  function approve(address spender, uint256 amount) external returns (bool) {
+    allowance[msg.sender][spender] = amount;
+    return true;
+  }
+
+  function transfer(address to, uint256 amount) external returns (bool) {
+    require(!isBlacklisted[msg.sender] && !isBlacklisted[to], "BLACKLISTED");
+    require(balanceOf[msg.sender] >= amount, "BALANCE");
+    balanceOf[msg.sender] -= amount;
+    balanceOf[to] += amount;
+    return true;
+  }
+
+  function blacklist(address account) external {
+    isBlacklisted[account] = true;
+  }
+
+  function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+    require(!isBlacklisted[from] && !isBlacklisted[to], "Blacklistable: account is blacklisted");
+    uint256 currentAllowance = allowance[from][msg.sender];
+    require(currentAllowance >= amount, "INSUFFICIENT_ALLOWANCE");
+    require(balanceOf[from] >= amount, "INSUFFICIENT_BALANCE");
+    if (currentAllowance != type(uint256).max) {
+      allowance[from][msg.sender] = currentAllowance - amount;
+    }
+    balanceOf[from] -= amount;
+    balanceOf[to] += amount;
+    return true;
   }
 }

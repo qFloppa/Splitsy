@@ -50,6 +50,17 @@ library SafeERC20 {
     _callOptionalReturn(token, abi.encodeCall(IERC20.transferFrom, (from, to, value)));
   }
 
+  /// @notice Transfers `value` tokens from `from` to `to`, returning false instead
+  ///         of reverting if the token call fails (e.g. a blacklisted USDC holder).
+  /// @param token The ERC-20 token to transfer.
+  /// @param from The account tokens are pulled from.
+  /// @param to The recipient of the tokens.
+  /// @param value The amount of tokens to transfer.
+  /// @return ok True if the transfer succeeded.
+  function trySafeTransferFrom(IERC20 token, address from, address to, uint256 value) internal returns (bool ok) {
+    return _tryCallOptionalReturn(token, abi.encodeCall(IERC20.transferFrom, (from, to, value)));
+  }
+
   /// @notice Performs a token call and validates its status and return value.
   /// @dev Requires the target to have contract code *before* calling, bounds the
   ///      returndata copy to one word, and accepts either an empty return or a
@@ -57,12 +68,18 @@ library SafeERC20 {
   /// @param token The token the call targets.
   /// @param data The ABI-encoded call payload.
   function _callOptionalReturn(IERC20 token, bytes memory data) private {
+    if (!_tryCallOptionalReturn(token, data)) {
+      revert SafeERC20FailedOperation(address(token));
+    }
+  }
+
+  function _tryCallOptionalReturn(IERC20 token, bytes memory data) private returns (bool) {
     address target = address(token);
 
     // A call to a codeless account always "succeeds" with empty returndata,
     // which is exactly the shape of a successful no-return-value token.
     if (target.code.length == 0) {
-      revert SafeERC20FailedOperation(target);
+      return false;
     }
 
     bool success;
@@ -78,22 +95,20 @@ library SafeERC20 {
     }
 
     if (!success) {
-      revert SafeERC20FailedOperation(target);
+      return false;
     }
 
     // USDT-style token: no return data at all on success.
     if (returnSize == 0) {
-      return;
+      return true;
     }
 
     // Anything shorter than a word is not an ABI-encoded bool; the scratch
     // space would be only partially overwritten and the read would be garbage.
     if (returnSize < 32) {
-      revert SafeERC20FailedOperation(target);
+      return false;
     }
 
-    if (returnValue != 1) {
-      revert SafeERC20FailedOperation(target);
-    }
+    return returnValue == 1;
   }
 }

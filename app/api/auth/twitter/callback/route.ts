@@ -67,7 +67,7 @@ export async function GET(request: NextRequest) {
       ok: false,
       status: 400,
       title: "Missing PKCE verifier",
-      lines: ["The sign-in cookie was not found. Start again from /auth-test."],
+      lines: ["The sign-in cookie was not found. Start again from the sign-in button."],
     });
   }
 

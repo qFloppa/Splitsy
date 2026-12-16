@@ -23,6 +23,7 @@
 // settings page behind an unlock would push people to leave the caps wide open
 // rather than tighten them, and TIGHTENING must never be harder than loosening.
 import { getProvenWalletAccount, getSessionUser } from "@/lib/session";
+import { requireWalletUnlocked } from "@/lib/wallet-gate";
 import { getAutopayGrant, listAutopayLog, upsertAutopayGrant } from "@/lib/agents-repo";
 import { defaultMoneyMode, type AutopayGrant } from "@/lib/autopay";
 import {
@@ -256,6 +257,39 @@ export async function PUT(request: Request) {
   // type requires it, and a settings save must never disturb the link.
   const existing = await getAutopayGrant(user.id);
 
+  const requireVerifiedHash = raw.requireVerifiedHash !== false;
+  const requireBillReview = raw.requireBillReview !== false;
+
+  // Asymmetric PIN gate: disabling autopay or strictly tightening caps/safety
+  // rules stays frictionless (no PIN), while enabling autopay, raising caps,
+  // widening/removing the creator allowlist, lowering the score floor, or turning
+  // off hash/review verification requires an active wallet unlock cookie.
+  const isLoosening = (() => {
+    if (!enabled) return false;
+    const prevEnabled = existing?.enabled === true;
+    if (!prevEnabled) return true;
+    const prevBill = existing?.maxPerBillUsdc ?? 0;
+    const prevDay = existing?.maxPerDayUsdc ?? 0;
+    if (maxPerBillUsdc > prevBill || maxPerDayUsdc > prevDay) return true;
+    const prevScore = existing?.minCreatorScore ?? 0;
+    if (minCreatorScore < prevScore) return true;
+    const prevHash = existing?.requireVerifiedHash ?? true;
+    if (prevHash && !requireVerifiedHash) return true;
+    const prevReview = existing?.requireBillReview ?? true;
+    if (prevReview && !requireBillReview) return true;
+    const prevCreators = new Set((existing?.trustedCreators ?? []).map((a) => a.toLowerCase()));
+    if (prevCreators.size > 0) {
+      if (trustedCreators.length === 0) return true;
+      if (trustedCreators.some((a) => !prevCreators.has(a))) return true;
+    }
+    return false;
+  })();
+
+  if (isLoosening) {
+    const locked = await requireWalletUnlocked(user);
+    if (locked) return locked;
+  }
+
   await upsertAutopayGrant({
     userId: user.id,
     enabled,
@@ -265,9 +299,9 @@ export async function PUT(request: Request) {
     minCreatorScore,
     // Default ON: the verified-hash check is what stops the agent paying a bill
     // whose details it cannot confirm, so turning it off must be deliberate.
-    requireVerifiedHash: raw.requireVerifiedHash !== false,
+    requireVerifiedHash,
     debtorAddress: existing?.debtorAddress ?? null,
-    requireBillReview: raw.requireBillReview !== false,
+    requireBillReview,
     moneyMode,
   });
 
