@@ -72,12 +72,13 @@ export async function prepareForUser(args: {
   to: `0x${string}`;
   data: `0x${string}`;
   context: string;
+  chain?: "arc" | "base";
 }): Promise<PreparedTicket> {
   const secret = process.env.SESSION_SECRET ?? "";
   if (!secret) throw new Error("SESSION_SECRET is not set");
 
   const { prepareUserSignedCall } = await import("./privy-wallet.ts");
-  const prepared = await prepareUserSignedCall(args.walletId, args.to, args.data);
+  const prepared = await prepareUserSignedCall(args.walletId, args.to, args.data, args.chain ?? "arc");
 
   return {
     transaction: prepared.transaction,
@@ -132,6 +133,7 @@ export async function relayForUser(args: {
   walletId: string;
   context: string;
   pollMs?: number;
+  chain?: "arc" | "base";
 }): Promise<{ tx: TxResult } | { error: string; status: number }> {
   const browserSigned = typeof args.signedTransaction === "string" && args.signedTransaction.length > 0;
   if (typeof args.ticket !== "string" || (!browserSigned && (typeof args.signature !== "string" || !args.signature))) {
@@ -152,15 +154,17 @@ export async function relayForUser(args: {
     return { error: "That payment request does not match this payment.", status: 400 };
   }
 
+  const chain = args.chain ?? "arc";
+
   if (browserSigned) {
     const { sendBrowserSigned } = await import("./privy-wallet.ts");
     return {
-      tx: await sendBrowserSigned(ticket.walletId, ticket.transaction, args.signedTransaction as string, args.pollMs),
+      tx: await sendBrowserSigned(ticket.walletId, ticket.transaction, args.signedTransaction as string, args.pollMs, chain),
     };
   }
 
   const { sendUserSigned } = await import("./privy-wallet.ts");
-  return { tx: await sendUserSigned(ticket.walletId, ticket.transaction, args.signature as string, args.pollMs) };
+  return { tx: await sendUserSigned(ticket.walletId, ticket.transaction, args.signature as string, args.pollMs, chain) };
 }
 
 // THE WHOLE BRANCH, for a route whose payment is one contract call.

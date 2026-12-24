@@ -1,0 +1,512 @@
+// Coinbase Tokenized Stocks (B20 / ERC-8056) on Base — catalog, onchain reads,
+// exact BigInt share <-> raw-unit math, and transfer preflight validation.
+//
+// Key B20 invariants enforced here (see docs.base.org/specifications/b20/tokenized-stocks):
+//   1. Address-first indexing: every stock is identified by checksummed contract_address,
+//      never by ticker/symbol (which are mutable onchain).
+//   2. Non-rebasing + UI multipliers: raw ERC-20 units (`balanceOf`, `transfer`) never
+//      change on splits/dividends. Display uses `balanceOfUI` / `uiMultiplier` (WAD 1e18).
+//   3. Strict allowlist: transfer preparation only accepts verified contract addresses
+//      present in the official Coinbase Tokenized Stocks API catalog.
+//   4. Compliance & pauses: B20 `approve()` is not policy-gated, and `transfer()` can
+//      revert on policy restrictions or feature pauses. Always simulate `transfer()`
+//      onchain before asking the user to sign.
+import {
+  createPublicClient,
+  formatUnits,
+  getAddress,
+  http,
+  isAddress,
+  parseUnits,
+  type PublicClient,
+} from "viem";
+import { BASE } from "./base-chain.ts";
+
+export const COINBASE_STOCKS_API_URL = "https://api.coinbase.com/v1/tokenized-stocks";
+export const WAD = 10n ** 18n;
+
+// Minimal B20 / ERC-8056 ABI for balances, multipliers, and transfers.
+export const B20_STOCK_ABI = [
+  {
+    type: "function",
+    name: "balanceOf",
+    stateMutability: "view",
+    inputs: [{ name: "account", type: "address" }],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "balanceOfUI",
+    stateMutability: "view",
+    inputs: [{ name: "account", type: "address" }],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "uiMultiplier",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "decimals",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint8" }],
+  },
+  {
+    type: "function",
+    name: "transfer",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "to", type: "address" },
+      { name: "amount", type: "uint256" },
+    ],
+    outputs: [{ name: "", type: "bool" }],
+  },
+] as const;
+
+export type TokenizedStockRecord = {
+  contractAddress: `0x${string}`;
+  symbol: string;
+  /** Underlying ticker without the trailing lowercase "c" (e.g. "TSLAc" -> "TSLA"). */
+  underlyingTicker: string;
+  name: string;
+  decimals: number;
+  iconUrl: string | null;
+  multiplier: number;
+  navPrice: number | null;
+  navPriceUpdatedAt: string | null;
+  totalSupply: number | null;
+  isin: string | null;
+  adgmIsin: string | null;
+  instrumentType: string | null;
+  pausedFeatures: string[];
+  transferPaused: boolean;
+  description: string | null;
+};
+
+export type StockHolding = {
+  contractAddress: `0x${string}`;
+  rawBalance: string;
+  uiBalance: string;
+  uiMultiplierWad: string;
+  usdValue: number | null;
+};
+
+type RawApiToken = {
+  contract_address?: unknown;
+  symbol?: unknown;
+  name?: unknown;
+  decimals?: unknown;
+  icon_url?: unknown;
+  multiplier?: unknown;
+  nav_price?: unknown;
+  nav_price_updated_at?: unknown;
+  total_supply?: unknown;
+  isin?: unknown;
+  adgm_isin?: unknown;
+  underlying_instrument_type?: unknown;
+  paused_features?: unknown;
+  description?: unknown;
+};
+
+const ALLOWED_ICON_HOSTS = new Set(["api.coinbase.com", "metadata.coinbase.com"]);
+
+/** Validate icon URLs strictly against Coinbase's canonical image hosts. */
+export function sanitizeStockIconUrl(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== "https:") return null;
+    if (!ALLOWED_ICON_HOSTS.has(parsed.hostname)) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function deriveUnderlyingTicker(symbol: string): string {
+  return symbol.endsWith("c") && symbol.length > 1 ? symbol.slice(0, -1) : symbol;
+}
+
+export function normalizeApiStock(raw: RawApiToken): TokenizedStockRecord | null {
+  if (typeof raw.contract_address !== "string" || !isAddress(raw.contract_address)) return null;
+  if (typeof raw.symbol !== "string" || !raw.symbol.trim()) return null;
+  if (typeof raw.name !== "string" || !raw.name.trim()) return null;
+
+  const decimals = typeof raw.decimals === "number" && Number.isInteger(raw.decimals) && raw.decimals >= 0 && raw.decimals <= 18
+    ? raw.decimals
+    : 8;
+
+  const multiplierNum = typeof raw.multiplier === "number" && Number.isFinite(raw.multiplier) && raw.multiplier > 0
+    ? raw.multiplier
+    : 1;
+
+  const navPriceNum =
+    typeof raw.nav_price === "number" && Number.isFinite(raw.nav_price) && raw.nav_price > 0
+      ? raw.nav_price
+      : typeof raw.nav_price === "string" && Number.isFinite(Number(raw.nav_price)) && Number(raw.nav_price) > 0
+        ? Number(raw.nav_price)
+        : null;
+
+  const totalSupplyNum =
+    typeof raw.total_supply === "number" && Number.isFinite(raw.total_supply) && raw.total_supply >= 0
+      ? raw.total_supply
+      : null;
+
+  const pausedFeatures = Array.isArray(raw.paused_features)
+    ? raw.paused_features.filter((v): v is string => typeof v === "string" && v.length > 0)
+    : [];
+
+  const transferPaused = pausedFeatures.some((f) => /transfer|all/i.test(f));
+  const symbol = raw.symbol.trim();
+
+  return {
+    contractAddress: getAddress(raw.contract_address),
+    symbol,
+    underlyingTicker: deriveUnderlyingTicker(symbol),
+    name: raw.name.trim(),
+    decimals,
+    iconUrl: sanitizeStockIconUrl(raw.icon_url) ?? `${COINBASE_STOCKS_API_URL}/images/${encodeURIComponent(symbol)}.png`,
+    multiplier: multiplierNum,
+    navPrice: navPriceNum,
+    navPriceUpdatedAt: typeof raw.nav_price_updated_at === "string" ? raw.nav_price_updated_at : null,
+    totalSupply: totalSupplyNum,
+    isin: typeof raw.isin === "string" ? raw.isin : null,
+    adgmIsin: typeof raw.adgm_isin === "string" ? raw.adgm_isin : null,
+    instrumentType: typeof raw.underlying_instrument_type === "string" ? raw.underlying_instrument_type : null,
+    pausedFeatures,
+    transferPaused,
+    description: typeof raw.description === "string" ? raw.description : null,
+  };
+}
+
+// ── Exact BigInt B20 share <-> raw unit conversions ───────────────────────────
+
+/** Convert a decimal multiplier (e.g. 1.0042) into an 18-decimal WAD bigint. */
+export function multiplierToWad(multiplier: number): bigint {
+  if (!Number.isFinite(multiplier) || multiplier <= 0) return WAD;
+  return parseUnits(multiplier.toFixed(12), 18);
+}
+
+/**
+ * Convert user-entered UI share quantity (e.g. "1.5" shares) into raw B20 token
+ * units to pass into `ERC20.transfer(to, rawUnits)`.
+ *
+ * Uses pure BigInt arithmetic: raw = floor(uiScaled * WAD / multiplierWad).
+ * Clamps safely if `maxRawBalance` is provided and rounding overshoots by 1 wei.
+ */
+export function uiSharesToRawUnits(
+  sharesInput: string,
+  decimals: number,
+  multiplierWad: bigint = WAD,
+  maxRawBalance?: bigint,
+): bigint {
+  const cleaned = sharesInput.trim();
+  if (!/^\d+(\.\d+)?$/.test(cleaned)) {
+    throw new Error("Enter a valid positive share quantity.");
+  }
+  if (multiplierWad <= 0n) {
+    throw new Error("Invalid B20 multiplier.");
+  }
+
+  // Truncate extra fractional digits cleanly beyond token decimals.
+  const [whole, frac = ""] = cleaned.split(".");
+  const normalized = frac.length > decimals ? `${whole}.${frac.slice(0, decimals)}` : cleaned;
+  const uiUnits = parseUnits(normalized, decimals);
+  if (uiUnits <= 0n) {
+    throw new Error("Amount must be greater than zero.");
+  }
+
+  let raw = (uiUnits * WAD) / multiplierWad;
+  if (raw <= 0n) {
+    throw new Error("Amount is smaller than 1 base unit of this stock.");
+  }
+  if (maxRawBalance !== undefined && raw > maxRawBalance && raw - maxRawBalance <= 2n) {
+    raw = maxRawBalance;
+  }
+  return raw;
+}
+
+/** Convert raw B20 units to a human-readable UI share string using the WAD multiplier. */
+export function rawUnitsToUiShares(
+  rawUnits: bigint,
+  decimals: number,
+  multiplierWad: bigint = WAD,
+): string {
+  if (rawUnits <= 0n) return "0";
+  const uiUnits = (rawUnits * multiplierWad) / WAD;
+  return formatUnits(uiUnits, decimals);
+}
+
+// ── Catalog cache (5-minute TTL, stale-safe) ──────────────────────────────────
+
+const CATALOG_TTL_MS = 5 * 60 * 1000;
+let catalogCache: { fetchedAt: number; stocks: TokenizedStockRecord[]; byAddress: Map<string, TokenizedStockRecord> } | null = null;
+let inflightCatalog: Promise<{ stocks: TokenizedStockRecord[]; byAddress: Map<string, TokenizedStockRecord> }> | null = null;
+
+async function fetchCoinbaseCatalog(): Promise<{
+  stocks: TokenizedStockRecord[];
+  byAddress: Map<string, TokenizedStockRecord>;
+}> {
+  const stocks: TokenizedStockRecord[] = [];
+  const byAddress = new Map<string, TokenizedStockRecord>();
+
+  let pageToken: string | undefined;
+  const MAX_PAGES = 4;
+
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const url = new URL(COINBASE_STOCKS_API_URL);
+    url.searchParams.set("page_size", "250");
+    url.searchParams.set("include_zero_supply", "false");
+    if (pageToken) url.searchParams.set("page_token", pageToken);
+
+    const res = await fetch(url.toString(), {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(8_000),
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      throw new Error(`Coinbase Tokenized Stocks API returned HTTP ${res.status}`);
+    }
+    const json = (await res.json()) as { tokens?: RawApiToken[]; next_page_token?: string };
+    for (const raw of json.tokens ?? []) {
+      const normalized = normalizeApiStock(raw);
+      if (!normalized) continue;
+      const key = normalized.contractAddress.toLowerCase();
+      if (!byAddress.has(key)) {
+        byAddress.set(key, normalized);
+        stocks.push(normalized);
+      }
+    }
+    if (!json.next_page_token) break;
+    pageToken = json.next_page_token;
+  }
+
+  return { stocks, byAddress };
+}
+
+export async function getTokenizedStocksCatalog(forceRefresh = false): Promise<{
+  stocks: TokenizedStockRecord[];
+  byAddress: Map<string, TokenizedStockRecord>;
+}> {
+  const now = Date.now();
+  if (!forceRefresh && catalogCache && now - catalogCache.fetchedAt < CATALOG_TTL_MS) {
+    return { stocks: catalogCache.stocks, byAddress: catalogCache.byAddress };
+  }
+
+  if (!inflightCatalog) {
+    inflightCatalog = fetchCoinbaseCatalog()
+      .then((result) => {
+        catalogCache = { fetchedAt: Date.now(), ...result };
+        return result;
+      })
+      .finally(() => {
+        inflightCatalog = null;
+      });
+  }
+
+  try {
+    return await inflightCatalog;
+  } catch (err) {
+    // Serve stale cache if Coinbase's read-only API is briefly unavailable.
+    if (catalogCache) {
+      return { stocks: catalogCache.stocks, byAddress: catalogCache.byAddress };
+    }
+    throw err;
+  }
+}
+
+export function findVerifiedStock(
+  contractAddress: string,
+  byAddress: Map<string, TokenizedStockRecord>,
+): TokenizedStockRecord | null {
+  if (!isAddress(contractAddress)) return null;
+  return byAddress.get(contractAddress.toLowerCase()) ?? null;
+}
+
+// ── Base onchain reads & transfer preflight ───────────────────────────────────
+
+let cachedBaseClient: PublicClient | null = null;
+
+export function getBasePublicClient(): PublicClient {
+  if (!cachedBaseClient) {
+    cachedBaseClient = createPublicClient({
+      chain: BASE.chain,
+      transport: http(BASE.rpcUrl),
+    });
+  }
+  return cachedBaseClient;
+}
+
+export async function readBaseEthBalance(address: `0x${string}`): Promise<string> {
+  const wei = await getBasePublicClient().getBalance({ address });
+  return formatUnits(wei, 18);
+}
+
+/**
+ * Batch-read onchain B20 balances (`balanceOf`, `balanceOfUI`, `uiMultiplier`)
+ * for a wallet on Base using multicall3. Only returns stocks with balance > 0
+ * (or all requested stocks when `includeZero` is true).
+ */
+export async function readWalletStockHoldings(
+  wallet: `0x${string}`,
+  stocks: TokenizedStockRecord[],
+): Promise<Record<string, StockHolding>> {
+  if (stocks.length === 0) return {};
+  const client = getBasePublicClient();
+  const holdings: Record<string, StockHolding> = {};
+
+  // Batch in chunks of 60 stocks (120 calls per multicall) to stay well within
+  // public Base RPC payload limits.
+  const CHUNK_SIZE = 60;
+  for (let i = 0; i < stocks.length; i += CHUNK_SIZE) {
+    const slice = stocks.slice(i, i + CHUNK_SIZE);
+    const contracts = slice.flatMap((s) => [
+      {
+        address: s.contractAddress,
+        abi: B20_STOCK_ABI,
+        functionName: "balanceOf" as const,
+        args: [wallet] as const,
+      },
+      {
+        address: s.contractAddress,
+        abi: B20_STOCK_ABI,
+        functionName: "balanceOfUI" as const,
+        args: [wallet] as const,
+      },
+    ]);
+
+    const results = await client.multicall({ contracts, allowFailure: true }).catch(() => null);
+    if (!results) continue;
+
+    for (let j = 0; j < slice.length; j++) {
+      const stock = slice[j];
+      const rawRes = results[j * 2];
+      const uiRes = results[j * 2 + 1];
+      if (rawRes?.status !== "success") continue;
+      const rawBal = rawRes.result as bigint;
+      if (rawBal <= 0n) continue;
+
+      const multiplierWad = multiplierToWad(stock.multiplier);
+      const uiBal =
+        uiRes?.status === "success"
+          ? (uiRes.result as bigint)
+          : (rawBal * multiplierWad) / WAD;
+      const uiStr = formatUnits(uiBal, stock.decimals);
+      const usdValue =
+        stock.navPrice !== null ? Number((Number(uiStr) * stock.navPrice).toFixed(2)) : null;
+
+      holdings[stock.contractAddress.toLowerCase()] = {
+        contractAddress: stock.contractAddress,
+        rawBalance: rawBal.toString(),
+        uiBalance: uiStr,
+        uiMultiplierWad: multiplierWad.toString(),
+        usdValue,
+      };
+    }
+  }
+
+  return holdings;
+}
+
+export type PreflightResult =
+  | {
+      ok: true;
+      rawBalance: bigint;
+      uiMultiplierWad: bigint;
+      ethBalanceWei: bigint;
+    }
+  | {
+      ok: false;
+      code:
+        | "paused"
+        | "insufficient_stock"
+        | "insufficient_eth_gas"
+        | "policy_or_revert";
+      message: string;
+    };
+
+/**
+ * Onchain security preflight before preparing or signing a B20 stock transfer:
+ *   1. Checks whether transfers are paused.
+ *   2. Reads live `balanceOf`, `uiMultiplier`, and ETH gas balance on Base.
+ *   3. Runs `simulateContract` (`eth_call` of `transfer(to, rawAmount)`) so any
+ *      B20 compliance policy block (allowlist/blocklist) or contract pause is
+ *      caught BEFORE the user signs or burns gas.
+ */
+export async function preflightStockTransfer(args: {
+  stock: TokenizedStockRecord;
+  from: `0x${string}`;
+  to: `0x${string}`;
+  rawAmount: bigint;
+}): Promise<PreflightResult> {
+  if (args.stock.transferPaused) {
+    return {
+      ok: false,
+      code: "paused",
+      message: `Transfers for ${args.stock.symbol} are currently paused by the issuer.`,
+    };
+  }
+
+  const client = getBasePublicClient();
+
+  const [rawBalance, uiMultiplierWad, ethBalanceWei] = await Promise.all([
+    client
+      .readContract({
+        address: args.stock.contractAddress,
+        abi: B20_STOCK_ABI,
+        functionName: "balanceOf",
+        args: [args.from],
+      })
+      .catch(() => 0n),
+    client
+      .readContract({
+        address: args.stock.contractAddress,
+        abi: B20_STOCK_ABI,
+        functionName: "uiMultiplier",
+      })
+      .catch(() => multiplierToWad(args.stock.multiplier)),
+    client.getBalance({ address: args.from }).catch(() => 0n),
+  ]);
+
+  if (rawBalance < args.rawAmount) {
+    return {
+      ok: false,
+      code: "insufficient_stock",
+      message: `Insufficient ${args.stock.symbol} balance on ${BASE.chain.name}.`,
+    };
+  }
+
+  if (ethBalanceWei === 0n) {
+    return {
+      ok: false,
+      code: "insufficient_eth_gas",
+      message: `Your wallet needs a tiny amount of ETH on ${BASE.chain.name} to cover network gas.`,
+    };
+  }
+
+  try {
+    await client.simulateContract({
+      account: args.from,
+      address: args.stock.contractAddress,
+      abi: B20_STOCK_ABI,
+      functionName: "transfer",
+      args: [args.to, args.rawAmount],
+    });
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const isPolicy = /policy|authorized|allowlist|blocklist|restricted|compliance|frozen|paused/i.test(rawMsg);
+    return {
+      ok: false,
+      code: "policy_or_revert",
+      message: isPolicy
+        ? `Transfer blocked by ${args.stock.symbol}'s onchain B20 compliance policy for this sender or recipient.`
+        : `Onchain simulation reverted for ${args.stock.symbol} — verify balance, gas, and recipient eligibility.`,
+    };
+  }
+
+  return { ok: true, rawBalance, uiMultiplierWad, ethBalanceWei };
+}

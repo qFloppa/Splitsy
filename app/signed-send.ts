@@ -15,6 +15,7 @@ import { ARC_USDC_ADDRESS } from "@/lib/recurring-contracts";
 import { ownerKeyFor } from "./session-owner-key";
 import { privyUiActive, signerOrNull, type PreparedPlan } from "./privy-signer";
 import { ARC_LABEL, USDC_LABEL } from "@/lib/arc-chain";
+import { BASE_LABEL } from "@/lib/base-chain";
 
 export type SignedSendResult =
   | { ok: true; data: Record<string, unknown> }
@@ -116,6 +117,7 @@ export async function signedSend(
 // to add.
 const PAYMENT_LABEL: Record<string, { description: string; action: string }> = {
   "/api/wallet/send": { description: "Send USDC from your Splitsy wallet.", action: "Send USDC" },
+  "/api/base/stocks/send": { description: `Transfer tokenized stock shares on ${BASE_LABEL}.`, action: "Send Stock" },
   // The recipient has no wallet yet, so this holds the money for their handle
   // instead of sending it. Says "held" rather than "sent" because that is the
   // difference the user is being asked to approve — and it stays reclaimable.

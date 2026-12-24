@@ -16,6 +16,7 @@
 import { PrivyProvider, useCreateWallet, useExportWallet, usePrivy, useSignTransaction, useWallets } from "@privy-io/react-auth";
 import { useEffect, useRef, useState } from "react";
 import { ARC, ARC_LABEL } from "@/lib/arc-chain";
+import { BASE } from "@/lib/base-chain";
 import { bridgeAction, primaryWallet } from "@/lib/privy-bridge";
 import { forgetSigner, markPrivyUi, rememberAuth, rememberSigner, toPrivyTransaction } from "./privy-signer";
 
@@ -281,9 +282,9 @@ export default function PrivyShell({ appId, nonce }: { appId: string; nonce?: st
         // fifth here would let someone in through a door with no key on the other
         // side — /api/auth/privy answers 409 and they get nowhere.
         loginMethods: ["twitter", "discord", "google", "email"],
-        // Arc only. Every write this app makes lands on Arc, and Privy throws on
-        // a chain outside this list rather than signing for the wrong one.
-        supportedChains: [ARC.chain],
+        // Arc for bill splitting/escrow, Base for tokenized stock transfers.
+        // Privy throws on any chain outside this list rather than signing blindly.
+        supportedChains: [ARC.chain, BASE.chain],
         defaultChain: ARC.chain,
         embeddedWallets: {
           // Everyone gets one at login, which is what makes the pay wallet exist

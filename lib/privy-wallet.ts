@@ -32,6 +32,7 @@ import {
   recoverTransactionAddress,
 } from "viem";
 import { ARC, ARC_PROFILES } from "./arc-chain.ts";
+import { BASE } from "./base-chain.ts";
 import { getPrivyWallet, insertPrivyWallet } from "./privy-wallets-repo.ts";
 import {
   InsufficientFundsError,
@@ -77,6 +78,17 @@ function authorizationContext(): { authorization_private_keys: string[] } {
 }
 
 const publicClient = createPublicClient({ chain: ARC.chain, transport: http(ARC_RPC) });
+const basePublicClient = createPublicClient({ chain: BASE.chain, transport: http(BASE.rpcUrl) });
+
+export type SigningChain = "arc" | "base";
+
+function clientForChain(chain: SigningChain) {
+  return chain === "base" ? basePublicClient : publicClient;
+}
+
+function chainIdFor(chain: SigningChain): number {
+  return chain === "base" ? BASE.chainId : ARC.chainId;
+}
 
 export function receiptToState(status: "success" | "reverted"): "COMPLETE" | "FAILED" {
   return status === "success" ? "COMPLETE" : "FAILED";
@@ -237,15 +249,21 @@ async function signAndBroadcast(
 // relays. It is also the half that must be re-run on a nonce collision — the retry
 // is self-correcting precisely because this reads the chain again rather than
 // resubmitting bytes.
-async function prepareTransfer(from: `0x${string}`, to: `0x${string}`, data: `0x${string}`): Promise<Prepared> {
-  const tx = await publicClient.prepareTransactionRequest({ account: from, to, data, type: "eip1559" });
+async function prepareTransfer(
+  from: `0x${string}`,
+  to: `0x${string}`,
+  data: `0x${string}`,
+  chain: SigningChain = "arc",
+): Promise<Prepared> {
+  const client = clientForChain(chain);
+  const tx = await client.prepareTransactionRequest({ account: from, to, data, type: "eip1559" });
   return {
     from,
     transaction: {
       to,
       data,
       nonce: numberToHex(tx.nonce),
-      chain_id: ARC.chainId,
+      chain_id: chainIdFor(chain),
       type: 2,
       gas_limit: numberToHex(tx.gas),
       max_fee_per_gas: numberToHex(tx.maxFeePerGas),
@@ -275,7 +293,11 @@ function asEip1559(signed: string): `0x02${string}` {
 // cannot verify that authorization itself — it has no owner key. What it CAN do is
 // refuse to broadcast anything that does not recover to this wallet, which is what
 // stops a substituted or mis-signed payload from spending.
-async function broadcastSigned(signed_transaction: string, from: `0x${string}`): Promise<Sent> {
+async function broadcastSigned(
+  signed_transaction: string,
+  from: `0x${string}`,
+  chain: SigningChain = "arc",
+): Promise<Sent> {
   // The prefix check is what makes the cast below honest rather than assumed: we
   // asked for a type-2 transaction, so confirm it is one before viem parses it.
   const serializedTransaction = asEip1559(signed_transaction);
@@ -290,9 +312,14 @@ async function broadcastSigned(signed_transaction: string, from: `0x${string}`):
   // about which nonce this transaction occupies, so it has to be the nonce the
   // chain will see. Costs no RPC call. An unparseable nonce fails here, before
   // the broadcast, rather than turning into a proof about the wrong slot.
-  const nonce = parseTransaction(serializedTransaction).nonce;
+  const parsed = parseTransaction(serializedTransaction);
+  const nonce = parsed.nonce;
   if (nonce === undefined) {
     throw new Error("Privy returned a signed transaction with no nonce — refusing to broadcast");
+  }
+  const expectedChainId = chainIdFor(chain);
+  if (parsed.chainId !== expectedChainId) {
+    throw new Error(`Signed transaction targets chain ${parsed.chainId}, expected ${expectedChainId} — refusing to broadcast`);
   }
 
   // THE BROADCAST IS THE ONLY CALL HERE WHOSE FAILURE IS AMBIGUOUS, so it is
@@ -303,7 +330,7 @@ async function broadcastSigned(signed_transaction: string, from: `0x${string}`):
   // a send that never left. keccak256 of the signed bytes IS the transaction
   // hash, so naming it needs no answer from the node.
   try {
-    return { hash: await publicClient.sendRawTransaction({ serializedTransaction }), from, nonce };
+    return { hash: await clientForChain(chain).sendRawTransaction({ serializedTransaction }), from, nonce };
   } catch (e) {
     throw Object.assign(e as Error, {
       sent: { hash: keccak256(serializedTransaction), from, nonce } satisfies Sent,
@@ -369,10 +396,11 @@ const rejectAfter = (ms: number) =>
 // been consumed by us — a receipt never disappears — so it was different bytes. The
 // other order leaves a window in which our own transaction mines between the two
 // reads and gets called dead.
-async function probeChain(sent: Sent, err: unknown): Promise<Outcome> {
-  const nonceConsumed = (await publicClient.getTransactionCount({ address: sent.from, blockTag: "latest" })) > sent.nonce;
+async function probeChain(sent: Sent, err: unknown, chain: SigningChain = "arc"): Promise<Outcome> {
+  const client = clientForChain(chain);
+  const nonceConsumed = (await client.getTransactionCount({ address: sent.from, blockTag: "latest" })) > sent.nonce;
   const read = () =>
-    publicClient.getTransactionReceipt({ hash: sent.hash }).catch((e) => {
+    client.getTransactionReceipt({ hash: sent.hash }).catch((e) => {
       if (e instanceof TransactionReceiptNotFoundError) return null;
       throw e;
     });
@@ -424,12 +452,12 @@ export function fateFromReads(receipt: "success" | "reverted" | null, nonceConsu
 // Deliberately not probeChain rebuilt. That one knows its own wait's error and needs
 // the timeout distinction; this one has no wait. What they share is the rule above
 // and the second fresh read below.
-export async function fateOfTx(hash: `0x${string}`, known?: Sent): Promise<TxFate> {
-  return Promise.race([readFate(hash, known), rejectAfter(PROBE_MS)]).catch(() => "unknown" as const);
+export async function fateOfTx(hash: `0x${string}`, known?: Sent, chain: SigningChain = "arc"): Promise<TxFate> {
+  return Promise.race([readFate(hash, known, chain), rejectAfter(PROBE_MS)]).catch(() => "unknown" as const);
 }
 
-const receiptStatus = (hash: `0x${string}`) =>
-  publicClient.getTransactionReceipt({ hash }).then(
+const receiptStatus = (hash: `0x${string}`, chain: SigningChain = "arc") =>
+  clientForChain(chain).getTransactionReceipt({ hash }).then(
     (receipt) => receipt.status,
     (e) => {
       if (e instanceof TransactionReceiptNotFoundError) return null;
@@ -440,8 +468,8 @@ const receiptStatus = (hash: `0x${string}`) =>
 // from + nonce out of the transaction itself. Not-found is an ANSWER rather than an
 // error — the node has no record of these bytes — but it proves nothing on its own,
 // since another node's pool may still hold them, so it leaves the fate unknown.
-const txClaim = (hash: `0x${string}`): Promise<Sent | null> =>
-  publicClient.getTransaction({ hash }).then(
+const txClaim = (hash: `0x${string}`, chain: SigningChain = "arc"): Promise<Sent | null> =>
+  clientForChain(chain).getTransaction({ hash }).then(
     (tx) => ({ hash, from: tx.from, nonce: tx.nonce }),
     (e) => {
       if (e instanceof TransactionNotFoundError) return null;
@@ -449,20 +477,20 @@ const txClaim = (hash: `0x${string}`): Promise<Sent | null> =>
     },
   );
 
-async function readFate(hash: `0x${string}`, known?: Sent): Promise<TxFate> {
-  const claim = known ?? (await txClaim(hash));
+async function readFate(hash: `0x${string}`, known?: Sent, chain: SigningChain = "arc"): Promise<TxFate> {
+  const claim = known ?? (await txClaim(hash, chain));
   // NONCE FIRST, RECEIPT SECOND — probeChain's ordering, for probeChain's reason.
   const nonceConsumed =
     claim !== null &&
-    (await publicClient.getTransactionCount({ address: claim.from, blockTag: "latest" })) > claim.nonce;
+    (await clientForChain(chain).getTransactionCount({ address: claim.from, blockTag: "latest" })) > claim.nonce;
 
-  const fate = fateFromReads(await receiptStatus(hash), nonceConsumed);
+  const fate = fateFromReads(await receiptStatus(hash, chain), nonceConsumed);
   if (fate !== "dropped") return fate;
   // "dropped" is the one answer that lets a caller pay again, so it gets ONE MORE,
   // FRESH receipt read before anybody acts on it: a load-balanced endpoint can serve
   // the nonce and the receipt from two different nodes, and a receipt turning up
   // here wins — better a settlement counted twice than a debt paid twice.
-  return fateFromReads(await receiptStatus(hash), true);
+  return fateFromReads(await receiptStatus(hash, chain), true);
 }
 
 // The tagged throw for "broadcast, and nothing proves what happened next". Read
@@ -549,6 +577,7 @@ export async function sendUserSigned(
   transaction: PreparedTransaction,
   authorizationSignature: string,
   pollMs = 6_000,
+  chain: SigningChain = "arc",
 ): Promise<TxResult> {
   const from = getAddress((await privy().wallets().get(walletId)).address);
 
@@ -585,14 +614,14 @@ export async function sendUserSigned(
   }
 
   try {
-    return awaitSettlement(await broadcastSigned(signed, from), pollMs);
+    return awaitSettlement(await broadcastSigned(signed, from, chain), pollMs, chain);
   } catch (e) {
     // A relay that reached the node and lost its answer is the same problem as on
     // the quorum path, and gets the same treatment: only a PROVEN fate changes the
     // story, so a broadcast that may have landed is never reported as one that did
     // not. Insufficient funds is checked first — it arrives from the gas estimate
     // and would otherwise be swallowed by the indeterminate branch below.
-    return orThrow(await classifySendFailure(e));
+    return orThrow(await classifySendFailure(e, chain));
   }
 }
 
@@ -643,6 +672,7 @@ export async function sendBrowserSigned(
   transaction: PreparedTransaction,
   signedTransaction: string,
   pollMs = 6_000,
+  chain: SigningChain = "arc",
 ): Promise<TxResult> {
   const from = getAddress((await privy().wallets().get(walletId)).address);
 
@@ -672,12 +702,12 @@ export async function sendBrowserSigned(
   }
 
   try {
-    return awaitSettlement(await broadcastSigned(signedTransaction, from), pollMs);
+    return awaitSettlement(await broadcastSigned(signedTransaction, from, chain), pollMs, chain);
   } catch (e) {
     // Identical treatment to the authorization path's: only a PROVEN fate changes
     // the story, so a broadcast that may have landed is never reported as one that
     // did not.
-    return orThrow(await classifySendFailure(e));
+    return orThrow(await classifySendFailure(e, chain));
   }
 }
 
@@ -694,7 +724,7 @@ export async function sendBrowserSigned(
 // three lines and why SendFailure is a union rather than `TxResult | Error`.
 type SendFailure = { tx: TxResult; error?: never } | { tx?: never; error: unknown };
 
-async function classifySendFailure(e: unknown): Promise<SendFailure> {
+async function classifySendFailure(e: unknown, chain: SigningChain = "arc"): Promise<SendFailure> {
   // Arc charges gas in USDC, so "not enough USDC" covers the amount and the gas
   // both, and the shortfall surfaces from the gas estimate as readily as from
   // the broadcast. Same detection the Circle backend does at lib/circle-dcw.ts:75.
@@ -725,7 +755,7 @@ async function classifySendFailure(e: unknown): Promise<SendFailure> {
   // PROVEN answer changes the story.
   const attempted = (e as { sent?: Sent }).sent;
   if (attempted) {
-    const fate = await fateOfTx(attempted.hash, attempted);
+    const fate = await fateOfTx(attempted.hash, attempted, chain);
     // The node had it all along: the receipt decides, exactly as on the ordinary
     // path above.
     if (fate === "success" || fate === "reverted") return { tx: settledOrThrow(attempted.hash, fate) };
@@ -752,10 +782,10 @@ function orThrow(classified: SendFailure): TxResult {
 // say. Extracted from send() unchanged, so both signers reach one copy of the
 // verdict reasoning — the `dropped`/`indeterminate` distinction is what stops a
 // failed send from handing back a daily cap that was really spent.
-async function awaitSettlement(sent: Sent, pollMs: number): Promise<TxResult> {
+async function awaitSettlement(sent: Sent, pollMs: number, chain: SigningChain = "arc"): Promise<TxResult> {
   const { hash } = sent;
   try {
-    const receipt = await publicClient.waitForTransactionReceipt({
+    const receipt = await clientForChain(chain).waitForTransactionReceipt({
       hash,
       timeout: pollMs,
       pollingInterval: 1_000,
@@ -771,7 +801,7 @@ async function awaitSettlement(sent: Sent, pollMs: number): Promise<TxResult> {
     // never invents a settlement.
     const outcome =
       err instanceof WaitForTransactionReceiptTimeoutError
-        ? await Promise.race([probeChain(sent, err), rejectAfter(PROBE_MS)]).catch(() => INDETERMINATE)
+        ? await Promise.race([probeChain(sent, err, chain), rejectAfter(PROBE_MS)]).catch(() => INDETERMINATE)
         : INDETERMINATE;
 
     if (outcome.verdict === "mined" && outcome.receipt) {
@@ -1181,8 +1211,45 @@ export async function prepareUserSignedCall(
   walletId: string,
   to: `0x${string}`,
   data: `0x${string}`,
+  chain: SigningChain = "arc",
 ): Promise<Prepared> {
-  return prepareTransfer(getAddress((await privy().wallets().get(walletId)).address), to, data);
+  return prepareTransfer(getAddress((await privy().wallets().get(walletId)).address), to, data, chain);
+}
+
+/**
+ * Custodial server-side contract write on Base (only used when the Privy wallet
+ * is still server-custodied and not yet user-owned / embedded).
+ */
+export async function sendQuorumCallOnBase(
+  walletId: string,
+  to: `0x${string}`,
+  data: `0x${string}`,
+  pollMs = 8_000,
+): Promise<TxResult> {
+  const authorization_context = authorizationContext();
+  const from = getAddress((await privy().wallets().get(walletId)).address);
+  let sent: Sent;
+  try {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const { transaction } = await prepareTransfer(from, to, data, "base");
+        const { signed_transaction } = await privy()
+          .wallets()
+          .ethereum()
+          .signTransaction(walletId, {
+            params: { transaction: transaction as never },
+            authorization_context,
+          });
+        sent = await broadcastSigned(signed_transaction, from, "base");
+        break;
+      } catch (e) {
+        if (attempt >= SEND_ATTEMPTS || !isNonceCollision(e)) throw e;
+      }
+    }
+  } catch (e) {
+    return orThrow(await classifySendFailure(e, "base"));
+  }
+  return awaitSettlement(sent, pollMs, "base");
 }
 
 // Mint a wallet that is the USER'S FROM THE FIRST BLOCK.

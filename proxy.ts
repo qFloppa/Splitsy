@@ -44,7 +44,7 @@ export function proxy(request: NextRequest) {
     // was already allowed.
     "frame-src https://challenges.cloudflare.com https://auth.privy.io",
     "form-action 'self'",
-    `img-src 'self' data: blob: https://pbs.twimg.com https://abs.twimg.com https://unavatar.io https://cdn.discordapp.com https://lh3.googleusercontent.com https://auth.privy.io${supabaseOrigin ? ` ${supabaseOrigin}` : ""}`,
+    `img-src 'self' data: blob: https://pbs.twimg.com https://abs.twimg.com https://unavatar.io https://cdn.discordapp.com https://lh3.googleusercontent.com https://auth.privy.io https://api.coinbase.com https://metadata.coinbase.com${supabaseOrigin ? ` ${supabaseOrigin}` : ""}`,
     "font-src 'self' data:",
     "style-src 'self' 'unsafe-inline'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${isDev ? " 'unsafe-eval'" : ""}`,

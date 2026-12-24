@@ -33,6 +33,7 @@ import SignInMenu from "./SignInMenu";
 import WelcomeDialog from "./WelcomeDialog";
 import XHistoryPanel from "./XHistoryPanel";
 import DashboardPanel from "./DashboardPanel";
+import BaseStocksPanel from "./BaseStocksPanel";
 import IouClient from "./IouClient";
 import AgentEconomyPanel from "./AgentEconomyPanel";
 import { gatewayReceiptUrl } from "./JobTrail";
@@ -162,7 +163,7 @@ type ScoutReport = {
 type OcrState = "idle" | "reading" | "ready" | "error";
 export type BillRunState = "idle" | "connecting" | "working" | "success" | "error";
 type RecurringRunState = "idle" | "connecting" | "working" | "error" | "success";
-const APP_TABS = ["bills", "settle", "recurring", "dashboard", "agents", "iou"] as const;
+const APP_TABS = ["bills", "settle", "recurring", "dashboard", "agents", "iou", "stocks"] as const;
 type AppTab = (typeof APP_TABS)[number];
 type RecurringCycle = "test" | "weekly" | "monthly" | "custom";
 type RecurringMemberInput = {
@@ -2770,6 +2771,16 @@ export default function HomeClient({
               <TabButton active={activeTab === "agents"} onClick={() => switchAppTab("agents")}>
                 Agents
               </TabButton>
+              <TabButton active={activeTab === "stocks"} onClick={() => switchAppTab("stocks")}>
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    aria-hidden
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{ background: "#0052FF" }}
+                  />
+                  Stocks
+                </span>
+              </TabButton>
             </div>
             <div className="app-tools">
               {/* Not a tab: it leaves the app. Same mark as a filter on the
@@ -3600,6 +3611,20 @@ export default function HomeClient({
             />
             <SettlementAgentsPanel onState={setAgentState} />
             <AgentEconomyPanel />
+          </motion.div>
+        ) : activeTab === "stocks" ? (
+          <motion.div
+            animate={{ opacity: 1, y: 0 }}
+            className="space-y-5"
+            exit={{ opacity: 0, y: 8 }}
+            initial={{ opacity: 0, y: 8 }}
+            key="stocks"
+            transition={{ duration: 0.22, ease: "easeOut" }}
+          >
+            <BaseStocksPanel
+              socialWalletAddress={socialWalletAddress}
+              browserWalletAddress={connectedWalletAccount}
+            />
           </motion.div>
         ) : activeTab === "iou" ? null : (
           <motion.div

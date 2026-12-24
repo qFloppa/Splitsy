@@ -19,6 +19,7 @@ import {
 import { getDefaultConfig } from "@rainbow-me/rainbowkit";
 import type { Chain } from "viem";
 import { ARC, forArcNetwork } from "./arc-chain.ts";
+import { BASE } from "./base-chain.ts";
 
 // Arc stays first so it remains the default/initial chain, but every
 // chain the app can bridge from must be registered too — otherwise RainbowKit
@@ -33,14 +34,23 @@ const sourceChains = forArcNetwork<Chain[]>(
   [baseSepolia, sepolia, arbitrumSepolia, optimismSepolia, avalancheFuji, polygonAmoy],
 );
 
+const allChains: [Chain, ...Chain[]] = [
+  ARC.chain,
+  ...sourceChains,
+  ...(sourceChains.some((c) => c.id === BASE.chainId) ? [] : [BASE.chain]),
+];
+
 export const wagmiConfig = getDefaultConfig({
   appName: "Splitsy",
   projectId: process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID ?? "",
-  chains: [ARC.chain, ...sourceChains],
-  transports: Object.fromEntries([
-    [ARC.chainId, http(ARC.rpcUrl)],
-    ...sourceChains.map((chain) => [chain.id, http()]),
-  ]),
+  chains: allChains,
+  transports: Object.fromEntries(
+    allChains.map((chain) => {
+      if (chain.id === ARC.chainId) return [chain.id, http(ARC.rpcUrl)];
+      if (chain.id === BASE.chainId) return [chain.id, http(BASE.rpcUrl)];
+      return [chain.id, http()];
+    }),
+  ),
   ssr: true,
 });
 
@@ -60,4 +70,9 @@ export const wagmiConfig = getDefaultConfig({
 export async function arcWalletClient() {
   await switchChain(wagmiConfig, { chainId: ARC.chainId });
   return getWalletClient(wagmiConfig, { chainId: ARC.chainId });
+}
+
+export async function baseWalletClient() {
+  await switchChain(wagmiConfig, { chainId: BASE.chainId });
+  return getWalletClient(wagmiConfig, { chainId: BASE.chainId });
 }
