@@ -248,4 +248,12 @@ export async function releaseEscrowForHandle(
     // act on.
     console.error(`Escrow release pass for ${provider}:${handle} failed (login continues, user ${userId}):`, err);
   }
+
+  // Also release any Base B20 tokenized stocks held in StockHandleEscrow for
+  // this handle. Best-effort and never throws — only runs when real deps are
+  // active (skipped during Arc-only unit tests with stubbed deps).
+  if (deps === realDeps) {
+    const { releaseStockEscrowForHandle } = await import("./stock-escrow-release.ts");
+    await releaseStockEscrowForHandle(userId, provider, handle, walletAddress);
+  }
 }

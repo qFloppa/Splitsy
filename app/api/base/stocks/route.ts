@@ -5,6 +5,8 @@ import {
   readWalletStockHoldings,
 } from "@/lib/base-stocks";
 import { getSessionUser } from "@/lib/session";
+import { BASE_STOCK_ESCROW_ADDRESS, isStockEscrowConfigured } from "@/lib/stock-escrow";
+import { getDepositorOpenStockDeposits, type StockEscrowDepositRow } from "@/lib/stock-escrow-repo";
 import { getAddress, isAddress } from "viem";
 
 export const runtime = "nodejs";
@@ -30,14 +32,17 @@ export async function GET(request: Request) {
 
     let holdings: Awaited<ReturnType<typeof readWalletStockHoldings>> = {};
     let ethBalance: string | null = null;
+    let openEscrows: StockEscrowDepositRow[] = [];
 
     if (targetWallet) {
-      const [h, eth] = await Promise.all([
+      const [h, eth, esc] = await Promise.all([
         readWalletStockHoldings(targetWallet, stocks).catch(() => ({})),
         readBaseEthBalance(targetWallet).catch(() => null),
+        getDepositorOpenStockDeposits(targetWallet).catch(() => []),
       ]);
       holdings = h;
       ethBalance = eth;
+      openEscrows = esc;
     }
 
     return Response.json(
@@ -47,6 +52,11 @@ export async function GET(request: Request) {
           chainId: BASE.chainId,
           label: BASE_LABEL,
           explorerUrl: BASE.explorerUrl,
+        },
+        escrow: {
+          configured: isStockEscrowConfigured(),
+          address: isStockEscrowConfigured() ? BASE_STOCK_ESCROW_ADDRESS : null,
+          openDeposits: openEscrows,
         },
         wallet: targetWallet,
         ethBalance,

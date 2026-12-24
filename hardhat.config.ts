@@ -59,6 +59,18 @@ export default defineConfig({
       url: configVariable("ARC_RPC_URL"),
       accounts: [configVariable("DEPLOYER_PRIVATE_KEY")],
     },
+    baseSepolia: {
+      type: "http",
+      chainType: "op",
+      url: configVariable("BASE_RPC_URL"),
+      accounts: [configVariable("DEPLOYER_PRIVATE_KEY")],
+    },
+    baseMainnet: {
+      type: "http",
+      chainType: "op",
+      url: configVariable("BASE_RPC_URL_MAINNET"),
+      accounts: [configVariable("DEPLOYER_PRIVATE_KEY")],
+    },
   },
   // Arc is not in hardhat-verify's built-in chain list, so the explorer has to be
   // named here or `hardhat verify` has nowhere to send the source. Arcscan is
@@ -81,6 +93,26 @@ export default defineConfig({
           name: "Arcscan",
           url: "https://testnet.arcscan.app",
           apiUrl: "https://testnet.arcscan.app/api",
+        },
+      },
+    },
+    84532: {
+      name: "Base Sepolia",
+      blockExplorers: {
+        blockscout: {
+          name: "Base Sepolia Blockscout",
+          url: "https://base-sepolia.blockscout.com",
+          apiUrl: "https://base-sepolia.blockscout.com/api",
+        },
+      },
+    },
+    8453: {
+      name: "Base",
+      blockExplorers: {
+        blockscout: {
+          name: "Base Blockscout",
+          url: "https://base.blockscout.com",
+          apiUrl: "https://base.blockscout.com/api",
         },
       },
     },

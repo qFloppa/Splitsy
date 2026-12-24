@@ -2,6 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { resolveBaseNetwork, resolveBaseProfile } from "./base-chain.ts";
 import {
+  encodeStockDeposit,
+  encodeStockReclaim,
+  encodeStockRelease,
+  handleHash,
+  stockReleaseDomain,
+} from "./stock-escrow.ts";
+import {
   deriveUnderlyingTicker,
   findVerifiedStock,
   multiplierToWad,
@@ -105,4 +112,21 @@ test("normalizeApiStock validates contract address, paused features, and allowli
   const map = new Map([[valid.contractAddress.toLowerCase(), valid]]);
   assert.ok(findVerifiedStock("0xb2000000000000000000001e800a7f5189430cd0", map));
   assert.equal(findVerifiedStock("0x0000000000000000000000000000000000000001", map), null);
+});
+
+test("stock-escrow encodes deposit/release/reclaim and separates EIP-712 domain from Arc HandleEscrow", () => {
+  const token = "0xb2000000000000000000001e800a7f5189430cD0" as const;
+  const escrow = "0x1111111111111111111111111111111111111111" as const;
+  const recipient = "0x2222222222222222222222222222222222222222" as const;
+  const h = handleHash("x", "@Alice");
+
+  assert.equal(h, handleHash("x", "alice"));
+  assert.ok(encodeStockDeposit(token, h, 150_000_000n).startsWith("0x"));
+  assert.ok(encodeStockReclaim(1n).startsWith("0x"));
+  assert.ok(encodeStockRelease(1n, recipient, 1_900_000_000n, `0x${"11".repeat(65)}`).startsWith("0x"));
+
+  const domain = stockReleaseDomain(8453, escrow);
+  assert.equal(domain.name, "Splitsy StockHandleEscrow");
+  assert.equal(domain.chainId, 8453);
+  assert.equal(domain.verifyingContract, escrow);
 });

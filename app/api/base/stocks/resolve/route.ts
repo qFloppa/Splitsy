@@ -1,6 +1,7 @@
 import { getAddress, isAddress } from "viem";
 import { callerIp, checkResolveIpLimit } from "@/lib/rate-limit";
 import { getSessionUser } from "@/lib/session";
+import { BASE_STOCK_ESCROW_ADDRESS, isStockEscrowConfigured } from "@/lib/stock-escrow";
 import { getUserByProviderHandle } from "@/lib/users-repo";
 import type { AccountProvider } from "@/lib/types";
 
@@ -64,9 +65,21 @@ export async function POST(request: Request) {
 
   const found = await getUserByProviderHandle(provider, cleanHandle).catch(() => null);
   if (!found || !found.wallet_address || !isAddress(found.wallet_address)) {
+    if (isStockEscrowConfigured()) {
+      const label = provider === "email" ? cleanHandle : `@${cleanHandle}`;
+      return Response.json({
+        kind: "escrow",
+        address: BASE_STOCK_ESCROW_ADDRESS,
+        provider,
+        handle: cleanHandle.toLowerCase(),
+        label,
+        escrowAddress: BASE_STOCK_ESCROW_ADDRESS,
+        self: false,
+      });
+    }
     return Response.json(
       {
-        error: `No active Splitsy wallet found for ${provider === "email" ? cleanHandle : `@${cleanHandle}`} (${provider}). Tokenized stocks can only be sent to registered wallets or a 0x Base address.`,
+        error: `No active Splitsy wallet found for ${provider === "email" ? cleanHandle : `@${cleanHandle}`} (${provider}). Deploy StockHandleEscrow on Base to escrow for unregistered handles.`,
       },
       { status: 404 },
     );

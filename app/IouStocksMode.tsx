@@ -6,10 +6,15 @@ import { ChevronDown, ExternalLink, Mail, Wallet } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConnectButton } from "@rainbow-me/rainbowkit";
-import { getAddress, isAddress, parseUnits } from "viem";
+import { erc20Abi, getAddress, isAddress, parseUnits } from "viem";
 import { waitForTransactionReceipt } from "wagmi/actions";
 import { BASE, BASE_LABEL, baseTxUrl } from "@/lib/base-chain";
 import { B20_STOCK_ABI, type StockHolding, type TokenizedStockRecord } from "@/lib/base-stocks";
+import {
+  BASE_STOCK_ESCROW_ADDRESS,
+  handleHash,
+  STOCK_HANDLE_ESCROW_ABI,
+} from "@/lib/stock-escrow";
 import {
   compactTarget,
   detectProvider,
@@ -26,8 +31,25 @@ import { baseWalletClient, wagmiConfig } from "@/lib/wagmi";
 import { DISCORD_PATH } from "./ProviderTag";
 import { payErrorMessage, walletPost } from "./signed-send";
 
+type OpenStockEscrow = {
+  escrow_address: string;
+  deposit_id: string;
+  token_address: string;
+  token_symbol: string;
+  provider: string;
+  handle: string;
+  raw_amount: string;
+  ui_shares: string;
+  tx_hash: string | null;
+};
+
 type CatalogResponse = {
   network: { mode: "mainnet" | "testnet"; chainId: number; label: string; explorerUrl: string };
+  escrow?: {
+    configured: boolean;
+    address: string | null;
+    openDeposits: OpenStockEscrow[];
+  };
   wallet: string | null;
   ethBalance: string | null;
   stocks: TokenizedStockRecord[];
@@ -35,8 +57,11 @@ type CatalogResponse = {
 };
 
 type ResolvedRecipient = {
-  kind: "address" | "handle";
+  kind: "address" | "handle" | "escrow";
   address: `0x${string}`;
+  provider?: IdentityProvider;
+  handle?: string;
+  escrowAddress?: `0x${string}`;
   label: string;
   self: boolean;
 };
@@ -144,6 +169,7 @@ export default function IouStocksMode({
   const [eligible, setEligible] = useState(false);
   const [preflight, setPreflight] = useState<PreflightState>({ status: "idle" });
   const [busy, setBusy] = useState(false);
+  const [reclaimingId, setReclaimingId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [socialOpen, setSocialOpen] = useState(false);
   const [recentTxs, setRecentTxs] = useState<RecentStockTx[]>([]);
@@ -446,8 +472,75 @@ export default function IouStocksMode({
     try {
       let txHash = "";
       let explorerUrl = "";
+      const isEscrow = resolved.kind === "escrow";
 
-      if (signer === "social") {
+      if (isEscrow) {
+        const escrowProvider = resolved.provider ?? provider;
+        const escrowHandle = resolved.handle ?? target.trim().replace(/^@+/, "");
+
+        if (signer === "social") {
+          const body: Record<string, unknown> = {
+            tokenAddress: selectedStock.contractAddress,
+            provider: escrowProvider,
+            handle: escrowHandle,
+            shares: effectiveShares,
+          };
+          if (useMaxRaw && selectedHolding) body.rawAmount = selectedHolding.rawBalance;
+          else if (preflight.status === "ok") body.rawAmount = preflight.rawUnits;
+
+          const res = await walletPost("/api/base/stocks/escrow/deposit", body);
+          if (!res.ok) throw new Error(payErrorMessage(res.error));
+          txHash = String(res.data.txHash ?? "");
+          explorerUrl = String(res.data.explorerUrl ?? baseTxUrl(txHash));
+          if (res.data.warning) setError(String(res.data.warning));
+        } else if (signer === "wallet") {
+          const walletClient = await baseWalletClient();
+          const rawUnits =
+            useMaxRaw && selectedHolding
+              ? BigInt(selectedHolding.rawBalance)
+              : preflight.status === "ok"
+                ? BigInt(preflight.rawUnits)
+                : parseUnits(effectiveShares, selectedStock.decimals);
+          const escrowAddr = resolved.escrowAddress ?? BASE_STOCK_ESCROW_ADDRESS;
+
+          const approveHash = await walletClient.writeContract({
+            address: selectedStock.contractAddress,
+            abi: erc20Abi,
+            functionName: "approve",
+            args: [escrowAddr, rawUnits],
+            chain: BASE.chain,
+            account: getAddress(activeWallet),
+          });
+          await waitForTransactionReceipt(wagmiConfig, { chainId: BASE.chainId, hash: approveHash });
+
+          const depositHash = await walletClient.writeContract({
+            address: escrowAddr,
+            abi: STOCK_HANDLE_ESCROW_ABI,
+            functionName: "deposit",
+            args: [selectedStock.contractAddress, handleHash(escrowProvider, escrowHandle), rawUnits],
+            chain: BASE.chain,
+            account: getAddress(activeWallet),
+          });
+          const depReceipt = await waitForTransactionReceipt(wagmiConfig, {
+            chainId: BASE.chainId,
+            hash: depositHash,
+          });
+          if (depReceipt.status === "reverted") {
+            throw new Error("Escrow deposit reverted on Base — check balance and B20 policy.");
+          }
+
+          await fetch("/api/base/stocks/escrow/record", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ txHash: depositHash, provider: escrowProvider, handle: escrowHandle }),
+          }).catch(() => {});
+
+          txHash = depositHash;
+          explorerUrl = baseTxUrl(depositHash);
+        } else {
+          throw new Error("Sign in or connect a wallet to escrow tokenized stocks.");
+        }
+      } else if (signer === "social") {
         const body: Record<string, unknown> = {
           tokenAddress: selectedStock.contractAddress,
           to: resolved.address,
@@ -487,20 +580,22 @@ export default function IouStocksMode({
         throw new Error("Sign in or connect a wallet to send tokenized stocks.");
       }
 
-      setRecentTxs((prev) => [
-        {
-          id: `${txHash}-${Date.now()}`,
-          symbol: selectedStock.symbol,
-          iconUrl: selectedStock.iconUrl,
-          underlyingTicker: selectedStock.underlyingTicker,
-          shares: effectiveShares,
-          recipientLabel: resolved.label,
-          txUrl: explorerUrl,
-          txHash,
-          usdValue: estimatedUsd,
-        },
-        ...prev,
-      ]);
+      if (!isEscrow) {
+        setRecentTxs((prev) => [
+          {
+            id: `${txHash}-${Date.now()}`,
+            symbol: selectedStock.symbol,
+            iconUrl: selectedStock.iconUrl,
+            underlyingTicker: selectedStock.underlyingTicker,
+            shares: effectiveShares,
+            recipientLabel: resolved.label,
+            txUrl: explorerUrl,
+            txHash,
+            usdValue: estimatedUsd,
+          },
+          ...prev,
+        ]);
+      }
 
       if (!reduced()) {
         try {
@@ -523,6 +618,38 @@ export default function IouStocksMode({
       setError(err instanceof Error ? err.message : "Transfer failed on Base.");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleReclaimEscrow(dep: OpenStockEscrow) {
+    if (!activeWallet || reclaimingId) return;
+    setReclaimingId(dep.deposit_id);
+    setError("");
+    try {
+      if (signer === "social") {
+        const res = await walletPost("/api/base/stocks/escrow/reclaim", {
+          escrowAddress: dep.escrow_address,
+          depositId: dep.deposit_id,
+        });
+        if (!res.ok) throw new Error(payErrorMessage(res.error));
+      } else if (signer === "wallet") {
+        const walletClient = await baseWalletClient();
+        const hash = await walletClient.writeContract({
+          address: getAddress(dep.escrow_address),
+          abi: STOCK_HANDLE_ESCROW_ABI,
+          functionName: "reclaim",
+          args: [BigInt(dep.deposit_id)],
+          chain: BASE.chain,
+          account: getAddress(activeWallet),
+        });
+        const receipt = await waitForTransactionReceipt(wagmiConfig, { chainId: BASE.chainId, hash });
+        if (receipt.status === "reverted") throw new Error("Reclaim reverted on Base.");
+      }
+      void fetchCatalog();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not reclaim escrowed stock.");
+    } finally {
+      setReclaimingId(null);
     }
   }
 
@@ -670,6 +797,8 @@ export default function IouStocksMode({
               ) : null}
               {resolving ? (
                 <span>· resolving handle…</span>
+              ) : resolved?.kind === "escrow" ? (
+                <span>· held in {BASE_LABEL.toLowerCase()} escrow until {resolved.label} signs in</span>
               ) : preflight.status === "checking" ? (
                 <span>· simulating b20 policy on {BASE_LABEL.toLowerCase()}…</span>
               ) : preflight.status === "ok" ? (
@@ -868,7 +997,10 @@ export default function IouStocksMode({
           onClick={() => void commitStockSend()}
           type="button"
         >
-          {busy ? "…" : `send ${selectedStock?.symbol ?? "stock"}`} ›
+          {busy
+            ? "…"
+            : `${resolved?.kind === "escrow" ? "escrow" : "send"} ${selectedStock?.symbol ?? "stock"}`}{" "}
+          ›
         </button>
       </div>
 
@@ -892,6 +1024,43 @@ export default function IouStocksMode({
           </span>
         </div>
 
+        {(catalog?.escrow?.openDeposits ?? []).map((dep) => {
+          const label = dep.provider === "email" ? dep.handle : `@${dep.handle}`;
+          const matchedStock = catalog?.stocks.find(
+            (s) => s.contractAddress.toLowerCase() === dep.token_address.toLowerCase(),
+          );
+          return (
+            <div className="iou-row" data-state="escrowed" key={`${dep.escrow_address}-${dep.deposit_id}`}>
+              <span className="iou-row-recall" style={{ cursor: "default" }}>
+                <InlineStockLogo
+                  symbol={dep.token_symbol}
+                  underlyingTicker={matchedStock?.underlyingTicker ?? dep.token_symbol}
+                  iconUrl={matchedStock?.iconUrl ?? null}
+                  className="iou-stock-row-logo"
+                />
+                {formatShares(dep.ui_shares, 4)} {dep.token_symbol}
+                <span className="iou-row-note"> · waiting for {label}</span>
+              </span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "0.75rem" }}>
+                {dep.tx_hash ? (
+                  <a className="iou-row-tx" href={baseTxUrl(dep.tx_hash)} rel="noreferrer" target="_blank">
+                    {shortAddress(dep.tx_hash)}
+                    <ExternalLink size={11} />
+                  </a>
+                ) : null}
+                <button
+                  className="iou-provider"
+                  disabled={reclaimingId === dep.deposit_id}
+                  onClick={() => void handleReclaimEscrow(dep)}
+                  type="button"
+                >
+                  {reclaimingId === dep.deposit_id ? "…" : "reclaim"}
+                </button>
+              </span>
+            </div>
+          );
+        })}
+
         {recentTxs.map((tx) => (
           <div className="iou-row" data-state="settled" key={tx.id}>
             <span className="iou-row-recall" style={{ cursor: "default" }}>
@@ -913,7 +1082,7 @@ export default function IouStocksMode({
           </div>
         ))}
 
-        {heldStocks.length === 0 && recentTxs.length === 0 ? (
+        {heldStocks.length === 0 && recentTxs.length === 0 && (catalog?.escrow?.openDeposits?.length ?? 0) === 0 ? (
           <p className="iou-empty">
             No tokenized stock balances on {BASE_LABEL} yet. Click {selectedStock?.symbol ?? "the ticker"} above to
             browse Coinbase B20 stocks.

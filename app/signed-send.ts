@@ -118,6 +118,14 @@ export async function signedSend(
 const PAYMENT_LABEL: Record<string, { description: string; action: string }> = {
   "/api/wallet/send": { description: "Send USDC from your Splitsy wallet.", action: "Send USDC" },
   "/api/base/stocks/send": { description: `Transfer tokenized stock shares on ${BASE_LABEL}.`, action: "Send Stock" },
+  "/api/base/stocks/escrow/deposit": {
+    description: `Hold tokenized stock shares in ${BASE_LABEL} escrow until they sign in. Reclaimable anytime.`,
+    action: "Escrow Stock",
+  },
+  "/api/base/stocks/escrow/reclaim": {
+    description: `Reclaim your escrowed tokenized stock shares on ${BASE_LABEL}.`,
+    action: "Reclaim Stock",
+  },
   // The recipient has no wallet yet, so this holds the money for their handle
   // instead of sending it. Says "held" rather than "sent" because that is the
   // difference the user is being asked to approve — and it stays reclaimable.
