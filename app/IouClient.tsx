@@ -50,6 +50,8 @@ import { arcWalletClient } from "@/lib/wagmi";
 import { DISCORD_PATH, ProviderChip, ProviderTag } from "./ProviderTag";
 import { payErrorMessage, walletPost } from "./signed-send";
 import { ARC_LABEL } from "@/lib/arc-chain";
+import { BASE_LABEL } from "@/lib/base-chain";
+import IouStocksMode from "./IouStocksMode";
 
 type Me = { id: string; provider?: AccountProvider | null; handle: string; walletAddress: string | null };
 
@@ -242,6 +244,7 @@ export default function IouClient({ onReceipts }: { onReceipts: () => void }) {
   const [socialOpen, setSocialOpen] = useState(false);
   const [archive, setArchive] = useState<ArchiveRow[]>([]);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [mode, setMode] = useState<"usdc" | "stocks">("usdc");
 
   const sentenceRef = useRef<HTMLDivElement>(null);
   const ruleRef = useRef<HTMLDivElement>(null);
@@ -1248,9 +1251,39 @@ export default function IouClient({ onReceipts }: { onReceipts: () => void }) {
         <button onClick={onReceipts} type="button">
           ← receipts
         </button>
-        <span className="iou-rail-end">{ARC_LABEL.toLowerCase()}</span>
+        <div className="iou-rail-end iou-rail-mode" role="group" aria-label="Asset and network">
+          <button
+            aria-pressed={mode === "usdc"}
+            className="iou-rail-tab"
+            onClick={() => setMode("usdc")}
+            type="button"
+          >
+            usdc · {ARC_LABEL.toLowerCase()}
+          </button>
+          <span aria-hidden className="iou-rail-sep">/</span>
+          <button
+            aria-pressed={mode === "stocks"}
+            className="iou-rail-tab"
+            onClick={() => setMode("stocks")}
+            type="button"
+          >
+            stocks · {BASE_LABEL.toLowerCase()}
+          </button>
+        </div>
       </div>
 
+      {mode === "stocks" ? (
+        <IouStocksMode
+          revealed={revealed}
+          signer={signer}
+          signerLabel={signerLabel}
+          bothIdentities={bothIdentities}
+          socialAddress={socialAddress}
+          walletAddress={walletAddress}
+          onChoosePreferred={choosePreferred}
+        />
+      ) : (
+      <>
       <div className="iou-composer" data-revealed={revealed === null ? undefined : revealed}>
         <div className="iou-sentence" data-reveal ref={sentenceRef}>
           {draft.direction === "i-owe" ? (
@@ -1540,6 +1573,8 @@ export default function IouClient({ onReceipts }: { onReceipts: () => void }) {
           })}
         </div>
       ) : null}
+      </>
+      )}
     </main>
   );
 }

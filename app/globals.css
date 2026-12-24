@@ -5234,6 +5234,323 @@ select.settle-trigger option {
 
 .iou-stub-amount { flex: none; align-self: baseline; }
 
+/* ── Base Tokenized Stocks (merged into the IOU poster composer) ─────────────
+   Same editorial register as the USDC IOU above — ClashDisplay 300-weight
+   sentence, 0.58em cap-height inline logos, hairlines, and borderless rail
+   controls. No SaaS cards or rounded boxes. */
+.iou-rail-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75em;
+}
+
+.iou-rail-sep {
+  color: var(--pay-poster-rule);
+  user-select: none;
+}
+
+.iou-rail-tab {
+  position: relative;
+  padding-bottom: 0.2rem;
+  color: var(--pay-poster-dim);
+  transition: color var(--dur-1) var(--ease-out);
+}
+
+.iou-rail-tab[aria-pressed="true"] {
+  color: var(--pay-poster-fg);
+}
+
+.iou-rail-tab::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1.5px;
+  background: var(--accent-strong);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform var(--dur-2) var(--ease-out);
+}
+
+.iou-rail-tab[aria-pressed="true"]::after {
+  transform: scaleX(1);
+}
+
+.iou-stock-token {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.16em;
+}
+
+/* Cap-height circle matching .iou-avatar / .iou-mark so a Coinbase stock logo
+   sits inline as part of the sentence's type. */
+.iou-stock-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  height: 0.58em;
+  width: 0.58em;
+  border-radius: 50%;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--pay-poster-fg) 8%, var(--pay-poster-bg));
+  box-shadow: inset 0 0 0 1px var(--pay-poster-rule);
+}
+
+.iou-stock-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.iou-stock-logo-fallback {
+  font-family: var(--font-clash), system-ui, sans-serif;
+  font-size: 0.24em;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--pay-poster-dim);
+  line-height: 1;
+}
+
+.iou-stock-chevron {
+  display: inline-block;
+  align-self: center;
+  margin-left: 0.08em;
+  opacity: 0.45;
+  transition: transform var(--dur-2) var(--ease-out), opacity var(--dur-1) var(--ease-out);
+}
+
+.iou-stock-token[aria-expanded="true"] .iou-stock-chevron {
+  transform: rotate(180deg);
+  opacity: 0.9;
+}
+
+/* Editorial readout under .iou-rule in stocks mode — matches .iou-note-wrap
+   metrics so switching between USDC and Stocks keeps the exact vertical rhythm. */
+.iou-stock-readout {
+  margin-top: clamp(0.7rem, 0.5rem + 0.6vw, 1.1rem);
+  font-family: var(--font-clash), system-ui, sans-serif;
+  word-spacing: var(--clash-word-spacing);
+  font-weight: 300;
+  font-size: clamp(1.1rem, 0.9rem + 0.95vw, 1.75rem);
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  color: var(--pay-poster-dim);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2em 0.55em;
+}
+
+.iou-stock-readout strong {
+  font-weight: 500;
+  color: var(--pay-poster-fg);
+}
+
+.iou-stock-status-ok {
+  color: var(--success);
+  font-weight: 500;
+}
+
+.iou-stock-status-warn {
+  color: var(--warning-text);
+  font-weight: 500;
+}
+
+/* Expandable editorial stock picker sheet — opens inline under the rule with
+   GSAP height tween & staggered rows, matching .iou-archive's visual grammar. */
+.iou-stock-picker {
+  overflow: hidden;
+  border-top: 1px solid var(--pay-poster-rule);
+  border-bottom: 1px solid var(--pay-poster-rule);
+  margin-top: clamp(0.9rem, 0.6rem + 0.8vw, 1.3rem);
+  padding: 0.95rem 0 0.4rem;
+}
+
+.iou-stock-picker-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.25rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--pay-poster-rule);
+}
+
+.iou-stock-search {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0;
+  outline: none;
+  min-width: 14ch;
+  flex: 1;
+  font-family: var(--font-clash), system-ui, sans-serif;
+  word-spacing: var(--clash-word-spacing);
+  font-size: 1rem;
+  font-weight: 400;
+  color: var(--pay-poster-fg);
+}
+
+.iou-stock-search::placeholder {
+  color: color-mix(in srgb, var(--pay-poster-fg) 32%, var(--pay-poster-bg));
+}
+
+.iou-stock-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.9rem;
+}
+
+.iou-stock-list {
+  max-height: 19rem;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.iou-stock-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  padding: 0.68rem 0.2rem;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--pay-poster-rule) 65%, transparent);
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  color: var(--pay-poster-fg);
+  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.iou-stock-option:last-child {
+  border-bottom: 0;
+}
+
+.iou-stock-option:hover,
+.iou-stock-option:focus-visible {
+  background: color-mix(in srgb, var(--accent-strong) 6%, transparent);
+  outline: none;
+}
+
+.iou-stock-option[data-selected="true"] {
+  background: color-mix(in srgb, var(--accent-strong) 9%, transparent);
+}
+
+.iou-stock-option-left {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.iou-stock-option-logo {
+  height: 28px;
+  width: 28px;
+  border-radius: 50%;
+  overflow: hidden;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--pay-poster-fg) 8%, var(--pay-poster-bg));
+  box-shadow: inset 0 0 0 1px var(--pay-poster-rule);
+}
+
+.iou-stock-option-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.iou-stock-option-title {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  min-width: 0;
+  font-family: var(--font-clash), system-ui, sans-serif;
+  word-spacing: var(--clash-word-spacing);
+}
+
+.iou-stock-option-sym {
+  font-size: 0.95rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.iou-stock-option-name {
+  font-size: 0.82rem;
+  color: var(--pay-poster-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.iou-stock-option-right {
+  display: flex;
+  align-items: baseline;
+  gap: 0.85rem;
+  flex-shrink: 0;
+  font-family: var(--font-clash), system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.iou-stock-option-bal {
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--accent-strong);
+}
+
+.iou-stock-option-price {
+  font-size: 0.82rem;
+  color: var(--pay-poster-dim);
+}
+
+.iou-stock-mult {
+  font-size: 0.68rem;
+  letter-spacing: 0.04em;
+  color: var(--success);
+}
+
+.iou-stock-row-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  width: 20px;
+  border-radius: 50%;
+  overflow: hidden;
+  flex-shrink: 0;
+  vertical-align: -4px;
+  margin-right: 0.45rem;
+  background: color-mix(in srgb, var(--pay-poster-fg) 8%, var(--pay-poster-bg));
+  box-shadow: inset 0 0 0 1px var(--pay-poster-rule);
+}
+
+.iou-stock-row-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.iou-provider[data-active="true"] {
+  color: var(--accent-strong);
+}
+
+.iou-provider[data-active="true"]::before {
+  background: var(--accent-strong);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iou-rail-tab::after, .iou-stock-chevron { transition: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .iou-rule { transform: scaleX(1) !important; }
   /* The focus underlines stay — they're the indicator — but they appear rather

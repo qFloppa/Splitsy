@@ -1,0 +1,953 @@
+"use client";
+
+import confetti from "canvas-confetti";
+import gsap from "gsap";
+import { ChevronDown, ExternalLink, Mail, Wallet } from "lucide-react";
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ConnectButton } from "@rainbow-me/rainbowkit";
+import { getAddress, isAddress, parseUnits } from "viem";
+import { waitForTransactionReceipt } from "wagmi/actions";
+import { BASE, BASE_LABEL, baseTxUrl } from "@/lib/base-chain";
+import { B20_STOCK_ABI, type StockHolding, type TokenizedStockRecord } from "@/lib/base-stocks";
+import {
+  compactTarget,
+  detectProvider,
+  looksLikeAddress,
+  looksLikeEmail,
+  nextProvider,
+  shortAddress,
+  typableAmount,
+  type IouSigner,
+} from "@/lib/iou";
+import { providerDisplay } from "@/lib/provider-display";
+import type { IdentityProvider } from "@/lib/types";
+import { baseWalletClient, wagmiConfig } from "@/lib/wagmi";
+import { DISCORD_PATH } from "./ProviderTag";
+import { payErrorMessage, walletPost } from "./signed-send";
+
+type CatalogResponse = {
+  network: { mode: "mainnet" | "testnet"; chainId: number; label: string; explorerUrl: string };
+  wallet: string | null;
+  ethBalance: string | null;
+  stocks: TokenizedStockRecord[];
+  holdings: Record<string, StockHolding>;
+};
+
+type ResolvedRecipient = {
+  kind: "address" | "handle";
+  address: `0x${string}`;
+  label: string;
+  self: boolean;
+};
+
+type PreflightState =
+  | { status: "idle" }
+  | { status: "checking" }
+  | { status: "ok"; rawUnits: string }
+  | { status: "error"; message: string };
+
+type RecentStockTx = {
+  id: string;
+  symbol: string;
+  iconUrl: string | null;
+  underlyingTicker: string;
+  shares: string;
+  recipientLabel: string;
+  txUrl: string;
+  txHash: string;
+  usdValue: number | null;
+};
+
+type StockFilter = "all" | "holdings" | "equities" | "etfs";
+
+const COMPLIANCE_KEY = "splitsy:base-stocks-eligibility-v1";
+const reduced = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+const formatUsd = (n: number) =>
+  new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(n);
+
+function formatShares(raw: string, maxDecimals = 4): string {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n === 0) return "0";
+  if (n < 0.0001) return "<0.0001";
+  return n.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: maxDecimals });
+}
+
+function InlineStockLogo({
+  symbol,
+  underlyingTicker,
+  iconUrl,
+  className,
+}: {
+  symbol: string;
+  underlyingTicker: string;
+  iconUrl: string | null;
+  className: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <span className={className} aria-hidden>
+      {iconUrl && !failed ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          alt=""
+          src={iconUrl}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <span className="iou-stock-logo-fallback">{underlyingTicker.slice(0, 3).toUpperCase()}</span>
+      )}
+    </span>
+  );
+}
+
+export default function IouStocksMode({
+  revealed,
+  signer,
+  signerLabel,
+  bothIdentities,
+  socialAddress,
+  walletAddress,
+  onChoosePreferred,
+}: {
+  revealed: boolean | null;
+  signer: IouSigner | null;
+  signerLabel: string;
+  bothIdentities: boolean;
+  socialAddress: string | null;
+  walletAddress: string | null;
+  onChoosePreferred: (next: IouSigner) => void;
+}) {
+  const activeWallet = signer === "wallet" ? walletAddress : socialAddress ?? walletAddress;
+
+  const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
+  const [loadingCatalog, setLoadingCatalog] = useState(true);
+  const [selectedAddress, setSelectedAddress] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<StockFilter>("all");
+
+  const [target, setTarget] = useState("");
+  const [targetFocused, setTargetFocused] = useState(false);
+  const [providerPick, setProviderPick] = useState<IdentityProvider>("x");
+  const [resolved, setResolved] = useState<ResolvedRecipient | null>(null);
+  const [resolving, setResolving] = useState(false);
+  const [resolveError, setResolveError] = useState("");
+
+  const [amount, setAmount] = useState("");
+  const [unit, setUnit] = useState<"shares" | "usd">("shares");
+  const [useMaxRaw, setUseMaxRaw] = useState(false);
+
+  const [eligible, setEligible] = useState(false);
+  const [preflight, setPreflight] = useState<PreflightState>({ status: "idle" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [socialOpen, setSocialOpen] = useState(false);
+  const [recentTxs, setRecentTxs] = useState<RecentStockTx[]>([]);
+
+  const ruleRef = useRef<HTMLDivElement>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const stockTokenRef = useRef<HTMLButtonElement>(null);
+  const preflightAbort = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(COMPLIANCE_KEY) === "accepted") setEligible(true);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const toggleEligible = () => {
+    const next = !eligible;
+    setEligible(next);
+    try {
+      if (next) localStorage.setItem(COMPLIANCE_KEY, "accepted");
+      else localStorage.removeItem(COMPLIANCE_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
+  // Draw the hairline rule cleanly on mount/reveal (matching USDC mode).
+  useEffect(() => {
+    const rule = ruleRef.current;
+    if (!rule) return;
+    if (revealed === null || reduced()) gsap.set(rule, { scaleX: 1 });
+    else if (revealed === false) gsap.set(rule, { scaleX: 0 });
+    else gsap.to(rule, { scaleX: 1, duration: 0.7, ease: "expo.out", delay: 0.12 });
+  }, [revealed]);
+
+  // Animate the inline editorial stock picker open/closed (same GSAP height tween as .iou-archive).
+  useEffect(() => {
+    const node = pickerRef.current;
+    if (!node || !pickerOpen) return;
+    if (reduced()) {
+      gsap.set(node, { clearProps: "height" });
+      return;
+    }
+    const full = node.scrollHeight;
+    gsap.fromTo(
+      node,
+      { height: 0, autoAlpha: 0 },
+      {
+        height: full,
+        autoAlpha: 1,
+        duration: 0.46,
+        ease: "expo.out",
+        onComplete: () => gsap.set(node, { clearProps: "height" }),
+      },
+    );
+    const ctx = gsap.context(() => {
+      gsap.from("[data-stock-opt]", {
+        y: 8,
+        autoAlpha: 0,
+        duration: 0.42,
+        ease: "expo.out",
+        stagger: 0.025,
+        delay: 0.04,
+      });
+    }, node);
+    return () => ctx.revert();
+  }, [pickerOpen]);
+
+  const fetchCatalog = useCallback(async () => {
+    setLoadingCatalog(true);
+    try {
+      const qs = activeWallet ? `?wallet=${encodeURIComponent(activeWallet)}` : "";
+      const res = await fetch(`/api/base/stocks${qs}`, { cache: "no-store" });
+      const data = (await res.json()) as CatalogResponse & { error?: string };
+      if (!res.ok) throw new Error(data.error ?? "Could not load Base tokenized stocks.");
+      setCatalog(data);
+      setSelectedAddress((prev) => {
+        if (prev && data.stocks.some((s) => s.contractAddress.toLowerCase() === prev.toLowerCase())) {
+          return prev;
+        }
+        const firstHeld = data.stocks.find((s) => data.holdings[s.contractAddress.toLowerCase()]);
+        return (firstHeld ?? data.stocks[0])?.contractAddress ?? null;
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load Base tokenized stocks.");
+    } finally {
+      setLoadingCatalog(false);
+    }
+  }, [activeWallet]);
+
+  useEffect(() => {
+    void fetchCatalog();
+  }, [fetchCatalog]);
+
+  const selectedStock = useMemo(() => {
+    if (!catalog || !selectedAddress) return null;
+    return (
+      catalog.stocks.find((s) => s.contractAddress.toLowerCase() === selectedAddress.toLowerCase()) ??
+      catalog.stocks[0] ??
+      null
+    );
+  }, [catalog, selectedAddress]);
+
+  const selectedHolding = useMemo(() => {
+    if (!catalog || !selectedStock) return null;
+    return catalog.holdings[selectedStock.contractAddress.toLowerCase()] ?? null;
+  }, [catalog, selectedStock]);
+
+  const heldStocks = useMemo(() => {
+    if (!catalog) return [];
+    return catalog.stocks
+      .filter((s) => Boolean(catalog.holdings[s.contractAddress.toLowerCase()]))
+      .sort((a, b) => {
+        const av = catalog.holdings[a.contractAddress.toLowerCase()]?.usdValue ?? 0;
+        const bv = catalog.holdings[b.contractAddress.toLowerCase()]?.usdValue ?? 0;
+        return bv - av;
+      });
+  }, [catalog]);
+
+  const totalPortfolioUsd = useMemo(() => {
+    if (!catalog) return 0;
+    return Object.values(catalog.holdings).reduce((acc, h) => acc + (h.usdValue ?? 0), 0);
+  }, [catalog]);
+
+  const filteredStocks = useMemo(() => {
+    if (!catalog) return [];
+    const q = search.trim().toLowerCase();
+    return catalog.stocks
+      .filter((s) => {
+        const held = Boolean(catalog.holdings[s.contractAddress.toLowerCase()]);
+        const isEtf = Boolean(s.instrumentType?.toLowerCase().includes("etf") || /\betf\b/i.test(s.name));
+        if (filter === "holdings" && !held) return false;
+        if (filter === "etfs" && !isEtf) return false;
+        if (filter === "equities" && isEtf) return false;
+        if (!q) return true;
+        return (
+          s.symbol.toLowerCase().includes(q) ||
+          s.underlyingTicker.toLowerCase().includes(q) ||
+          s.name.toLowerCase().includes(q) ||
+          s.contractAddress.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const ah = catalog.holdings[a.contractAddress.toLowerCase()];
+        const bh = catalog.holdings[b.contractAddress.toLowerCase()];
+        if (ah && !bh) return -1;
+        if (!ah && bh) return 1;
+        return (b.totalSupply ?? 0) - (a.totalSupply ?? 0);
+      });
+  }, [catalog, filter, search]);
+
+  const effectiveShares = useMemo(() => {
+    const clean = amount.trim();
+    if (!clean || !/^\d*\.?\d+$/.test(clean)) return "";
+    const n = Number(clean);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    if (unit === "shares") return clean;
+    if (!selectedStock?.navPrice) return "";
+    return (n / selectedStock.navPrice).toFixed(Math.min(selectedStock.decimals, 8)).replace(/\.?0+$/, "");
+  }, [amount, unit, selectedStock]);
+
+  const estimatedUsd = useMemo(() => {
+    if (!effectiveShares || !selectedStock?.navPrice) return null;
+    const n = Number(effectiveShares);
+    return Number.isFinite(n) && n > 0 ? n * selectedStock.navPrice : null;
+  }, [effectiveShares, selectedStock]);
+
+  const provider = detectProvider(target, providerPick);
+  const display = providerDisplay({ provider, handle: target });
+  const compact = targetFocused && !looksLikeAddress(target) ? null : compactTarget(target);
+
+  // Debounced recipient resolution
+  useEffect(() => {
+    const raw = target.trim();
+    setResolveError("");
+    setResolved(null);
+    if (!raw) {
+      setResolving(false);
+      return;
+    }
+
+    if (isAddress(raw)) {
+      const addr = getAddress(raw);
+      setResolved({
+        kind: "address",
+        address: addr,
+        label: shortAddress(addr),
+        self: Boolean(activeWallet && activeWallet.toLowerCase() === addr.toLowerCase()),
+      });
+      setResolving(false);
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      setResolving(true);
+      try {
+        const res = await fetch("/api/base/stocks/resolve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ provider, query: raw }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setResolveError(data.error ?? "Could not resolve handle.");
+          setResolved(null);
+        } else {
+          setResolved(data as ResolvedRecipient);
+        }
+      } catch {
+        setResolveError("Could not resolve recipient.");
+      } finally {
+        setResolving(false);
+      }
+    }, 320);
+
+    return () => clearTimeout(timer);
+  }, [target, provider, activeWallet]);
+
+  // Live onchain B20 preflight (simulateContract + balance + ETH gas)
+  useEffect(() => {
+    preflightAbort.current?.abort();
+    if (!selectedStock || !activeWallet || !resolved || resolved.self || !effectiveShares) {
+      setPreflight({ status: "idle" });
+      return;
+    }
+    const controller = new AbortController();
+    preflightAbort.current = controller;
+
+    const timer = setTimeout(async () => {
+      setPreflight({ status: "checking" });
+      try {
+        const payload: Record<string, unknown> = {
+          tokenAddress: selectedStock.contractAddress,
+          from: activeWallet,
+          to: resolved.address,
+          shares: effectiveShares,
+        };
+        if (useMaxRaw && selectedHolding) payload.rawAmount = selectedHolding.rawBalance;
+        const res = await fetch("/api/base/stocks/preflight", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+        const data = await res.json();
+        if (controller.signal.aborted) return;
+        if (!res.ok || data.ok === false) {
+          setPreflight({ status: "error", message: data.message ?? data.error ?? "Preflight failed." });
+        } else {
+          setPreflight({ status: "ok", rawUnits: data.rawUnits });
+        }
+      } catch (err) {
+        if ((err as Error).name === "AbortError") return;
+        setPreflight({ status: "idle" });
+      }
+    }, 360);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [selectedStock, activeWallet, resolved, effectiveShares, useMaxRaw, selectedHolding]);
+
+  function selectStock(stock: TokenizedStockRecord) {
+    setSelectedAddress(stock.contractAddress);
+    setUseMaxRaw(false);
+    setError("");
+    setPickerOpen(false);
+    if (stockTokenRef.current && !reduced()) {
+      gsap.fromTo(stockTokenRef.current, { y: 6, autoAlpha: 0.4 }, { y: 0, autoAlpha: 1, duration: 0.36, ease: "expo.out" });
+    }
+  }
+
+  function fillMax() {
+    if (!selectedHolding || !selectedStock) return;
+    setUseMaxRaw(true);
+    if (unit === "shares") {
+      setAmount(selectedHolding.uiBalance);
+    } else if (selectedStock.navPrice) {
+      setAmount((Number(selectedHolding.uiBalance) * selectedStock.navPrice).toFixed(2));
+    }
+  }
+
+  async function commitStockSend() {
+    if (!selectedStock || !resolved || !effectiveShares || !activeWallet || busy) return;
+    if (resolved.self) {
+      setError("You can't send stock to your own wallet.");
+      return;
+    }
+    if (!eligible) {
+      setError("Confirm non-US eligible jurisdiction below before transferring B20 stocks.");
+      return;
+    }
+
+    setBusy(true);
+    setError("");
+
+    try {
+      let txHash = "";
+      let explorerUrl = "";
+
+      if (signer === "social") {
+        const body: Record<string, unknown> = {
+          tokenAddress: selectedStock.contractAddress,
+          to: resolved.address,
+          shares: effectiveShares,
+        };
+        if (useMaxRaw && selectedHolding) body.rawAmount = selectedHolding.rawBalance;
+        else if (preflight.status === "ok") body.rawAmount = preflight.rawUnits;
+
+        const res = await walletPost("/api/base/stocks/send", body);
+        if (!res.ok) throw new Error(payErrorMessage(res.error));
+        txHash = String(res.data.txHash ?? res.data.txId ?? "");
+        explorerUrl = String(res.data.explorerUrl ?? baseTxUrl(txHash));
+      } else if (signer === "wallet") {
+        const walletClient = await baseWalletClient();
+        const rawUnits =
+          useMaxRaw && selectedHolding
+            ? BigInt(selectedHolding.rawBalance)
+            : preflight.status === "ok"
+              ? BigInt(preflight.rawUnits)
+              : parseUnits(effectiveShares, selectedStock.decimals);
+
+        const hash = await walletClient.writeContract({
+          address: selectedStock.contractAddress,
+          abi: B20_STOCK_ABI,
+          functionName: "transfer",
+          args: [resolved.address, rawUnits],
+          chain: BASE.chain,
+          account: getAddress(activeWallet),
+        });
+        const receipt = await waitForTransactionReceipt(wagmiConfig, { chainId: BASE.chainId, hash });
+        if (receipt.status === "reverted") {
+          throw new Error("Transfer reverted on Base — check B20 compliance policy and balance.");
+        }
+        txHash = hash;
+        explorerUrl = baseTxUrl(hash);
+      } else {
+        throw new Error("Sign in or connect a wallet to send tokenized stocks.");
+      }
+
+      setRecentTxs((prev) => [
+        {
+          id: `${txHash}-${Date.now()}`,
+          symbol: selectedStock.symbol,
+          iconUrl: selectedStock.iconUrl,
+          underlyingTicker: selectedStock.underlyingTicker,
+          shares: effectiveShares,
+          recipientLabel: resolved.label,
+          txUrl: explorerUrl,
+          txHash,
+          usdValue: estimatedUsd,
+        },
+        ...prev,
+      ]);
+
+      if (!reduced()) {
+        try {
+          void confetti({
+            colors: ["#2775ca", "#3ee6d6", "#17a56b"],
+            origin: { y: 0.5 },
+            particleCount: 110,
+            spread: 68,
+            startVelocity: 36,
+          });
+        } catch {
+          // ignore confetti errors
+        }
+      }
+
+      setAmount("");
+      setUseMaxRaw(false);
+      void fetchCatalog();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Transfer failed on Base.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const mark =
+    !target.trim() || (provider === "x" && display.avatarSrc) ? null : provider === "discord" ? (
+      <svg className="iou-mark" fill="#5865f2" role="img" aria-label="Discord" viewBox="0 0 127.14 96.36">
+        <path d={DISCORD_PATH} />
+      </svg>
+    ) : provider === "email" ? (
+      <Mail aria-label="Email" className="iou-mark" role="img" strokeWidth={1.25} />
+    ) : provider === "wallet" ? (
+      <Wallet aria-label="Wallet" className="iou-mark" role="img" strokeWidth={1.25} />
+    ) : null;
+
+  const ready =
+    Boolean(selectedStock) &&
+    !selectedStock?.transferPaused &&
+    Boolean(resolved) &&
+    !resolved?.self &&
+    Boolean(effectiveShares) &&
+    eligible &&
+    preflight.status !== "error" &&
+    preflight.status !== "checking";
+
+  const ethZero = catalog?.ethBalance !== null && catalog?.ethBalance !== undefined && Number(catalog.ethBalance) === 0;
+  const activeError = error || resolveError || (preflight.status === "error" ? preflight.message : "");
+
+  return (
+    <>
+      <div className="iou-composer" data-revealed={revealed === null ? undefined : revealed}>
+        {/* ── The Sentence: "Send @alice 1.5 [logo TSLAc]" ─────────────────── */}
+        <div className="iou-sentence" data-reveal>
+          <span className="iou-static">Send</span>
+
+          <span className="iou-who">
+            {mark}
+            {provider === "x" && display.avatarSrc && target.trim() ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                alt=""
+                className="iou-avatar"
+                data-loaded="false"
+                onLoad={(e) => {
+                  const img = e.currentTarget;
+                  img.dataset.loaded = "true";
+                  if (!reduced()) gsap.from(img, { scale: 0.4, autoAlpha: 0, duration: 0.36, ease: "back.out(1.8)" });
+                }}
+                src={display.avatarSrc}
+              />
+            ) : null}
+            {display.prefix ? <span className="iou-static">{display.prefix}</span> : null}
+            <span className="iou-slot" data-compact={compact ? "" : undefined}>
+              <span aria-hidden className="iou-mirror">
+                {compact || target || "someone"}
+              </span>
+              {compact ? (
+                <span aria-hidden className="iou-compact">
+                  {compact}
+                </span>
+              ) : null}
+              <input
+                aria-label="Recipient — a Splitsy handle or Base 0x address"
+                autoComplete="off"
+                className="iou-field"
+                onBlur={() => setTargetFocused(false)}
+                onChange={(e) => setTarget(e.target.value.replace(/^@/, ""))}
+                onFocus={() => setTargetFocused(true)}
+                onKeyDown={(e) => e.key === "Enter" && void commitStockSend()}
+                placeholder="someone"
+                spellCheck={false}
+                value={target}
+              />
+            </span>
+          </span>
+
+          <span className="iou-money" data-filled={amount !== ""}>
+            {unit === "usd" ? <span className="iou-currency">$</span> : null}
+            <span className="iou-slot">
+              <span aria-hidden className="iou-mirror iou-amount">
+                {amount || "0.00"}
+              </span>
+              <input
+                aria-label={unit === "usd" ? "USD value" : "Share quantity"}
+                autoComplete="off"
+                className="iou-field iou-amount"
+                inputMode="decimal"
+                onChange={(e) => {
+                  if (typableAmount(e.target.value)) {
+                    setUseMaxRaw(false);
+                    setAmount(e.target.value);
+                  }
+                }}
+                onKeyDown={(e) => e.key === "Enter" && void commitStockSend()}
+                placeholder="0.00"
+                value={amount}
+              />
+            </span>
+          </span>
+
+          <button
+            ref={stockTokenRef}
+            type="button"
+            aria-expanded={pickerOpen}
+            aria-label="Choose tokenized stock"
+            className="iou-verb iou-stock-token"
+            onClick={() => setPickerOpen((o) => !o)}
+          >
+            {selectedStock ? (
+              <>
+                <InlineStockLogo
+                  symbol={selectedStock.symbol}
+                  underlyingTicker={selectedStock.underlyingTicker}
+                  iconUrl={selectedStock.iconUrl}
+                  className="iou-stock-logo"
+                />
+                <span>{selectedStock.symbol}</span>
+                <ChevronDown className="iou-stock-chevron" size={24} strokeWidth={1.5} />
+              </>
+            ) : (
+              <span>{loadingCatalog ? "loading…" : "stock"}</span>
+            )}
+          </button>
+        </div>
+
+        <div className="iou-rule" ref={ruleRef} />
+
+        {/* ── Quiet Editorial Readout under the Rule ───────────────────────── */}
+        <div className="iou-stock-readout" data-reveal>
+          {selectedStock ? (
+            <>
+              <span>{selectedStock.name}</span>
+              {estimatedUsd !== null && unit === "shares" ? (
+                <span>· ≈ {formatUsd(estimatedUsd)}</span>
+              ) : effectiveShares && unit === "usd" ? (
+                <span>
+                  · ≈ {formatShares(effectiveShares, 6)} {selectedStock.symbol}
+                </span>
+              ) : selectedStock.navPrice !== null ? (
+                <span>· {formatUsd(selectedStock.navPrice)} nav</span>
+              ) : null}
+              {Math.abs(selectedStock.multiplier - 1) > 0.00005 ? (
+                <span title="ERC-8056 UI share multiplier (splits & dividends)">
+                  · {selectedStock.multiplier.toFixed(4)}×
+                </span>
+              ) : null}
+              {resolving ? (
+                <span>· resolving handle…</span>
+              ) : preflight.status === "checking" ? (
+                <span>· simulating b20 policy on {BASE_LABEL.toLowerCase()}…</span>
+              ) : preflight.status === "ok" ? (
+                <span className="iou-stock-status-ok">· verified on {BASE_LABEL.toLowerCase()}</span>
+              ) : BASE.network === "testnet" ? (
+                <span>· preview on {BASE_LABEL.toLowerCase()}</span>
+              ) : null}
+            </>
+          ) : (
+            <span>coinbase b20 tokenized stocks on {BASE_LABEL.toLowerCase()}</span>
+          )}
+        </div>
+
+        {/* ── Expandable Editorial Stock Picker Sheet ──────────────────────── */}
+        {pickerOpen ? (
+          <div className="iou-stock-picker" ref={pickerRef}>
+            <div className="iou-stock-picker-head">
+              <input
+                type="text"
+                autoFocus
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="search ticker, company, or 0x contract…"
+                className="iou-stock-search"
+              />
+              <div className="iou-stock-filters">
+                {(
+                  [
+                    { id: "all", label: "all" },
+                    { id: "holdings", label: `held (${heldStocks.length})` },
+                    { id: "equities", label: "stocks" },
+                    { id: "etfs", label: "etfs" },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className="iou-provider"
+                    data-active={filter === f.id}
+                    onClick={() => setFilter(f.id)}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="iou-stock-list">
+              {filteredStocks.length === 0 ? (
+                <p className="iou-empty">No matching tokenized stocks.</p>
+              ) : (
+                filteredStocks.slice(0, 60).map((stock) => {
+                  const holding = catalog?.holdings[stock.contractAddress.toLowerCase()];
+                  const selected =
+                    selectedStock?.contractAddress.toLowerCase() === stock.contractAddress.toLowerCase();
+                  return (
+                    <button
+                      key={stock.contractAddress}
+                      data-stock-opt
+                      data-selected={selected}
+                      type="button"
+                      className="iou-stock-option"
+                      onClick={() => selectStock(stock)}
+                    >
+                      <span className="iou-stock-option-left">
+                        <InlineStockLogo
+                          symbol={stock.symbol}
+                          underlyingTicker={stock.underlyingTicker}
+                          iconUrl={stock.iconUrl}
+                          className="iou-stock-option-logo"
+                        />
+                        <span className="iou-stock-option-title">
+                          <span className="iou-stock-option-sym">{stock.symbol}</span>
+                          <span className="iou-stock-option-name">{stock.name}</span>
+                        </span>
+                      </span>
+                      <span className="iou-stock-option-right">
+                        {Math.abs(stock.multiplier - 1) > 0.00005 ? (
+                          <span className="iou-stock-mult">{stock.multiplier.toFixed(4)}×</span>
+                        ) : null}
+                        {holding ? (
+                          <span className="iou-stock-option-bal">
+                            {formatShares(holding.uiBalance)} sh
+                          </span>
+                        ) : null}
+                        {stock.navPrice !== null ? (
+                          <span className="iou-stock-option-price">{formatUsd(stock.navPrice)}</span>
+                        ) : null}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        ) : null}
+
+        {/* ── Quiet Borderless Meta Rail ───────────────────────────────────── */}
+        <div className="iou-meta" data-reveal>
+          {activeError ? (
+            <p className="iou-error" role="status">
+              {activeError}
+            </p>
+          ) : null}
+
+          {target.trim() && !looksLikeEmail(target) && !looksLikeAddress(target) ? (
+            <button
+              className="iou-provider"
+              onClick={() => setProviderPick(nextProvider(provider))}
+              type="button"
+            >
+              on {provider}
+            </button>
+          ) : null}
+
+          {selectedStock?.navPrice ? (
+            <button
+              className="iou-provider"
+              onClick={() => {
+                setUnit((u) => (u === "shares" ? "usd" : "shares"));
+                setAmount("");
+                setUseMaxRaw(false);
+              }}
+              type="button"
+            >
+              in {unit}
+            </button>
+          ) : null}
+
+          {selectedHolding ? (
+            <button className="iou-provider" onClick={fillMax} type="button">
+              max ({formatShares(selectedHolding.uiBalance)})
+            </button>
+          ) : null}
+
+          <button
+            className="iou-provider"
+            data-active={eligible}
+            onClick={toggleEligible}
+            type="button"
+            title="Coinbase Tokenized Stocks (B20) are available only to eligible non-US jurisdictions"
+          >
+            {eligible ? "non-us eligible ✓" : "confirm non-us eligibility"}
+          </button>
+
+          {ethZero && activeWallet ? (
+            <span className="iou-provider" style={{ cursor: "default", color: "var(--warning-text)" }}>
+              0 eth gas on {BASE_LABEL.toLowerCase()}
+            </span>
+          ) : null}
+
+          {signer ? (
+            <button
+              className="iou-provider"
+              disabled={!bothIdentities}
+              onClick={() => onChoosePreferred(signer === "social" ? "wallet" : "social")}
+              type="button"
+            >
+              as {signerLabel}
+            </button>
+          ) : (
+            <div className="iou-connect-row">
+              <ConnectButton.Custom>
+                {({ openConnectModal }) => (
+                  <button className="iou-provider" onClick={openConnectModal} type="button">
+                    connect a wallet
+                  </button>
+                )}
+              </ConnectButton.Custom>
+              <div className="iou-social-expand">
+                <button
+                  aria-expanded={socialOpen}
+                  className="iou-provider"
+                  onClick={() => setSocialOpen((o) => !o)}
+                  type="button"
+                >
+                  sign in socially
+                </button>
+                {socialOpen && (
+                  <div className="iou-social-options">
+                    <a href="/api/auth/twitter?returnTo=/app" className="settle-trigger">X</a>
+                    <a href="/api/auth/discord?returnTo=/app" className="settle-trigger">Discord</a>
+                    <a href="/api/auth/google?returnTo=/app" className="settle-trigger">Google</a>
+                    <Link href="/signin/email" className="settle-trigger">Email</Link>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <button
+          className="settle-action"
+          data-reveal
+          disabled={busy || !ready}
+          onClick={() => void commitStockSend()}
+          type="button"
+        >
+          {busy ? "…" : `send ${selectedStock?.symbol ?? "stock"}`} ›
+        </button>
+      </div>
+
+      {/* ── Editorial Holdings & Recent Stock Transfers Ledger ─────────────── */}
+      <div className="iou-ledger">
+        <div className="iou-ledger-head">
+          <span className="iou-ledger-left">
+            <span>{BASE_LABEL.toLowerCase()} holdings</span>
+            <button
+              className="iou-archive-toggle"
+              onClick={() => setPickerOpen((o) => !o)}
+              type="button"
+            >
+              <span>{pickerOpen ? "close catalog" : `browse ${catalog?.stocks.length ?? 0} stocks`}</span>
+            </button>
+          </span>
+          <span>
+            {heldStocks.length === 0
+              ? "none held"
+              : `${heldStocks.length} ${heldStocks.length === 1 ? "position" : "positions"} · ${formatUsd(totalPortfolioUsd)}`}
+          </span>
+        </div>
+
+        {recentTxs.map((tx) => (
+          <div className="iou-row" data-state="settled" key={tx.id}>
+            <span className="iou-row-recall" style={{ cursor: "default" }}>
+              <InlineStockLogo
+                symbol={tx.symbol}
+                underlyingTicker={tx.underlyingTicker}
+                iconUrl={tx.iconUrl}
+                className="iou-stock-row-logo"
+              />
+              Sent {formatShares(tx.shares, 6)} {tx.symbol} to {tx.recipientLabel}
+            </span>
+            <a className="iou-row-tx" href={tx.txUrl} rel="noreferrer" target="_blank">
+              {shortAddress(tx.txHash)}
+              <ExternalLink size={11} />
+            </a>
+            <span className="iou-row-amount">
+              {tx.usdValue !== null ? formatUsd(tx.usdValue) : `${formatShares(tx.shares)} sh`}
+            </span>
+          </div>
+        ))}
+
+        {heldStocks.length === 0 && recentTxs.length === 0 ? (
+          <p className="iou-empty">
+            No tokenized stock balances on {BASE_LABEL} yet. Click {selectedStock?.symbol ?? "the ticker"} above to
+            browse Coinbase B20 stocks.
+          </p>
+        ) : (
+          heldStocks.map((stock) => {
+            const holding = catalog!.holdings[stock.contractAddress.toLowerCase()];
+            return (
+              <div className="iou-row" key={stock.contractAddress}>
+                <button
+                  className="iou-row-recall"
+                  onClick={() => selectStock(stock)}
+                  type="button"
+                >
+                  <InlineStockLogo
+                    symbol={stock.symbol}
+                    underlyingTicker={stock.underlyingTicker}
+                    iconUrl={stock.iconUrl}
+                    className="iou-stock-row-logo"
+                  />
+                  {stock.symbol}
+                  <span className="iou-row-note">
+                    {" "}
+                    · {stock.name} · {formatShares(holding.uiBalance)} shares
+                  </span>
+                </button>
+                <span className="iou-row-amount">
+                  {holding.usdValue !== null ? formatUsd(holding.usdValue) : `${formatShares(holding.uiBalance)} sh`}
+                </span>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </>
+  );
+}
