@@ -85,7 +85,66 @@ export type TokenizedStockRecord = {
   pausedFeatures: string[];
   transferPaused: boolean;
   description: string | null;
+  /** True only for Base Sepolia TestB20Stock contracts (never set on mainnet). */
+  isTestnetMock?: boolean;
 };
+
+// Default metadata for Base Sepolia test stocks when Coinbase's mainnet catalog
+// doesn't carry a matching symbol (or is unreachable). When a symbol DOES match
+// Coinbase's catalog (TSLAc, AAPLc, NVDAc, etc.), we borrow its real company
+// name, official logo URL, and live NAV reference price so testnet mirrors prod.
+const TEST_STOCK_DEFAULTS: Record<string, { name: string; navPrice: number; multiplier: number }> = {
+  TSLAc: { name: "Tesla, Inc.", navPrice: 250, multiplier: 1 },
+  AAPLc: { name: "Apple Inc.", navPrice: 230, multiplier: 1.0042 },
+  NVDAc: { name: "NVIDIA Corporation", navPrice: 135, multiplier: 1 },
+};
+
+/**
+ * Parse `NEXT_PUBLIC_BASE_TEST_STOCKS` (`SYMBOL:0xAddress,SYMBOL2:0xAddress`).
+ * Pure and testable — ignored unconditionally on Base Mainnet (8453).
+ */
+export function parseTestnetStocksEnv(raw: string | undefined): TokenizedStockRecord[] {
+  if (!raw?.trim()) return [];
+  const seen = new Set<string>();
+  const out: TokenizedStockRecord[] = [];
+
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const colon = trimmed.indexOf(":");
+    if (colon <= 0) continue;
+    const symbol = trimmed.slice(0, colon).trim();
+    const addr = trimmed.slice(colon + 1).trim();
+    if (!symbol || !isAddress(addr)) continue;
+    const checksummed = getAddress(addr);
+    const key = checksummed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const defaults = TEST_STOCK_DEFAULTS[symbol];
+    out.push({
+      contractAddress: checksummed,
+      symbol,
+      underlyingTicker: deriveUnderlyingTicker(symbol),
+      name: defaults?.name ?? `${deriveUnderlyingTicker(symbol)} (Base Sepolia Test)`,
+      decimals: 8,
+      iconUrl: `${COINBASE_STOCKS_API_URL}/images/${encodeURIComponent(symbol)}.png`,
+      multiplier: defaults?.multiplier ?? 1,
+      navPrice: defaults?.navPrice ?? 100,
+      navPriceUpdatedAt: null,
+      totalSupply: null,
+      isin: null,
+      adgmIsin: null,
+      instrumentType: "common_stock",
+      pausedFeatures: [],
+      transferPaused: false,
+      description: "Base Sepolia test B20 stock token (TestB20Stock).",
+      isTestnetMock: true,
+    });
+  }
+
+  return out;
+}
 
 export type StockHolding = {
   contractAddress: `0x${string}`;
@@ -288,6 +347,66 @@ async function fetchCoinbaseCatalog(): Promise<{
   return { stocks, byAddress };
 }
 
+async function loadCatalogForNetwork(): Promise<{
+  stocks: TokenizedStockRecord[];
+  byAddress: Map<string, TokenizedStockRecord>;
+}> {
+  // Base Mainnet ALWAYS uses Coinbase's official catalog exclusively.
+  if (BASE.network === "mainnet") {
+    return fetchCoinbaseCatalog();
+  }
+
+  // Base Sepolia: if NEXT_PUBLIC_BASE_TEST_STOCKS is configured, use those
+  // deployed TestB20Stock contracts as the allowlist and enrich them with real
+  // Coinbase icons, names, and NAV reference prices by symbol (best-effort).
+  const testStocks = parseTestnetStocksEnv(process.env.NEXT_PUBLIC_BASE_TEST_STOCKS);
+  if (testStocks.length === 0) {
+    return fetchCoinbaseCatalog();
+  }
+
+  const refBySymbol = new Map<string, TokenizedStockRecord>();
+  try {
+    const ref = await fetchCoinbaseCatalog();
+    for (const s of ref.stocks) {
+      refBySymbol.set(s.symbol.toLowerCase(), s);
+    }
+  } catch {
+    // Offline or API throttled — defaults still let testnet work cleanly.
+  }
+
+  const client = getBasePublicClient();
+  const multipliers = await client
+    .multicall({
+      contracts: testStocks.map((s) => ({
+        address: s.contractAddress,
+        abi: B20_STOCK_ABI,
+        functionName: "uiMultiplier" as const,
+      })),
+      allowFailure: true,
+    })
+    .catch(() => null);
+
+  const enriched: TokenizedStockRecord[] = testStocks.map((t, idx) => {
+    const ref = refBySymbol.get(t.symbol.toLowerCase());
+    const multRes = multipliers?.[idx];
+    const onchainMult =
+      multRes?.status === "success" ? Number(formatUnits(multRes.result as bigint, 18)) : null;
+
+    return {
+      ...t,
+      name: ref?.name ?? t.name,
+      iconUrl: ref?.iconUrl ?? t.iconUrl,
+      navPrice: ref?.navPrice ?? t.navPrice,
+      navPriceUpdatedAt: ref?.navPriceUpdatedAt ?? t.navPriceUpdatedAt,
+      multiplier: onchainMult && Number.isFinite(onchainMult) && onchainMult > 0 ? onchainMult : t.multiplier,
+      isTestnetMock: true,
+    };
+  });
+
+  const byAddress = new Map(enriched.map((s) => [s.contractAddress.toLowerCase(), s]));
+  return { stocks: enriched, byAddress };
+}
+
 export async function getTokenizedStocksCatalog(forceRefresh = false): Promise<{
   stocks: TokenizedStockRecord[];
   byAddress: Map<string, TokenizedStockRecord>;
@@ -298,7 +417,7 @@ export async function getTokenizedStocksCatalog(forceRefresh = false): Promise<{
   }
 
   if (!inflightCatalog) {
-    inflightCatalog = fetchCoinbaseCatalog()
+    inflightCatalog = loadCatalogForNetwork()
       .then((result) => {
         catalogCache = { fetchedAt: Date.now(), ...result };
         return result;

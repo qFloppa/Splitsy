@@ -169,6 +169,7 @@ export default function IouStocksMode({
   const [eligible, setEligible] = useState(false);
   const [preflight, setPreflight] = useState<PreflightState>({ status: "idle" });
   const [busy, setBusy] = useState(false);
+  const [fauceting, setFauceting] = useState(false);
   const [reclaimingId, setReclaimingId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [socialOpen, setSocialOpen] = useState(false);
@@ -621,6 +622,26 @@ export default function IouStocksMode({
     }
   }
 
+  async function handleFaucetMint() {
+    if (!selectedStock?.isTestnetMock || !activeWallet || fauceting) return;
+    setFauceting(true);
+    setError("");
+    try {
+      const res = await fetch("/api/base/stocks/faucet", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tokenAddress: selectedStock.contractAddress, to: activeWallet }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Could not mint test shares.");
+      void fetchCatalog();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not mint test shares.");
+    } finally {
+      setFauceting(false);
+    }
+  }
+
   async function handleReclaimEscrow(dep: OpenStockEscrow) {
     if (!activeWallet || reclaimingId) return;
     setReclaimingId(dep.deposit_id);
@@ -804,7 +825,9 @@ export default function IouStocksMode({
               ) : preflight.status === "ok" ? (
                 <span className="iou-stock-status-ok">· verified on {BASE_LABEL.toLowerCase()}</span>
               ) : BASE.network === "testnet" ? (
-                <span>· preview on {BASE_LABEL.toLowerCase()}</span>
+                <span>
+                  · {selectedStock.isTestnetMock ? `test b20 on ${BASE_LABEL.toLowerCase()}` : `preview on ${BASE_LABEL.toLowerCase()}`}
+                </span>
               ) : null}
             </>
           ) : (
@@ -931,6 +954,17 @@ export default function IouStocksMode({
           {selectedHolding ? (
             <button className="iou-provider" onClick={fillMax} type="button">
               max ({formatShares(selectedHolding.uiBalance)})
+            </button>
+          ) : null}
+
+          {BASE.network === "testnet" && selectedStock?.isTestnetMock && activeWallet ? (
+            <button
+              className="iou-provider"
+              disabled={fauceting}
+              onClick={() => void handleFaucetMint()}
+              type="button"
+            >
+              {fauceting ? "minting…" : `mint 10 test ${selectedStock.symbol}`}
             </button>
           ) : null}
 

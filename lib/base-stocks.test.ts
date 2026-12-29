@@ -13,6 +13,7 @@ import {
   findVerifiedStock,
   multiplierToWad,
   normalizeApiStock,
+  parseTestnetStocksEnv,
   rawUnitsToUiShares,
   sanitizeStockIconUrl,
   uiSharesToRawUnits,
@@ -129,4 +130,17 @@ test("stock-escrow encodes deposit/release/reclaim and separates EIP-712 domain 
   assert.equal(domain.name, "Splitsy StockHandleEscrow");
   assert.equal(domain.chainId, 8453);
   assert.equal(domain.verifyingContract, escrow);
+});
+
+test("parseTestnetStocksEnv parses valid Base Sepolia test stocks and ignores malformed entries", () => {
+  const parsed = parseTestnetStocksEnv(
+    "TSLAc:0x1111111111111111111111111111111111111111, AAPLc:0x2222222222222222222222222222222222222222, BAD:notanaddr, TSLAc:0x1111111111111111111111111111111111111111",
+  );
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].symbol, "TSLAc");
+  assert.equal(parsed[0].underlyingTicker, "TSLA");
+  assert.equal(parsed[0].isTestnetMock, true);
+  assert.equal(parsed[1].symbol, "AAPLc");
+  assert.equal(parsed[1].multiplier, 1.0042);
+  assert.deepEqual(parseTestnetStocksEnv(undefined), []);
 });
