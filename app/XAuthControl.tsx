@@ -14,6 +14,66 @@ import { ProviderIcon } from "./ProviderTag";
 import { privyLogout } from "./privy-signer";
 import { signedSend, walletPost, type SignedSendResult } from "./signed-send";
 import { ARC_LABEL, USDC_LABEL, forArcNetwork } from "@/lib/arc-chain";
+import { BASE_LABEL, baseAddressUrl } from "@/lib/base-chain";
+import type { StockHolding, TokenizedStockRecord } from "@/lib/base-stocks";
+import type { StockActivityItem } from "@/app/api/base/stocks/activity/route";
+
+type WalletStockPosition = {
+  stock: TokenizedStockRecord;
+  holding: StockHolding;
+};
+
+const formatUsd = (n: number) =>
+  new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(n);
+
+function formatShares(raw: string, maxDecimals = 4): string {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n === 0) return "0";
+  if (n < 0.0001) return "<0.0001";
+  return n.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: maxDecimals });
+}
+
+function WalletStockLogo({
+  underlyingTicker,
+  iconUrl,
+}: {
+  underlyingTicker: string;
+  iconUrl: string | null;
+}) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <span className="wallet-stock-logo" aria-hidden>
+      {iconUrl && !failed ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          alt=""
+          src={iconUrl}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <span className="wallet-stock-logo-fallback">{underlyingTicker.slice(0, 3).toUpperCase()}</span>
+      )}
+    </span>
+  );
+}
+
+function CounterpartyLabel({ cp }: { cp: StockActivityItem["counterparty"] }) {
+  if (cp.handle && cp.provider) {
+    const d = providerDisplay({ provider: cp.provider, handle: cp.handle, avatarUrl: cp.avatarUrl });
+    return (
+      <span className="wallet-cp">
+        <ProviderIcon provider={d.provider} size={11} />
+        {d.prefix}
+        {d.label}
+      </span>
+    );
+  }
+  const addr = cp.address;
+  return <>{addr ? `${addr.slice(0, 6)}…${addr.slice(-4)}` : "—"}</>;
+}
 
 // The account, in the shape the server hands over with the page and /api/me
 // answers with. One declaration rather than two that have to agree
@@ -112,6 +172,10 @@ export default function XAuthControl({ session }: { session: WalletSession }) {
   const [privyUi, setPrivyUi] = useState(session.walletUi === "privy");
   const [open, setOpen] = useState(false);
   const [balance, setBalance] = useState<string | null>(null);
+  const [stockPositions, setStockPositions] = useState<WalletStockPosition[]>([]);
+  const [stocksLoading, setStocksLoading] = useState(false);
+  const [stockActivity, setStockActivity] = useState<StockActivityItem[]>([]);
+  const [expandedStock, setExpandedStock] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [copied, setCopied] = useState(false);
   const [tab, setTab] = useState<Tab>("info");
@@ -199,11 +263,46 @@ export default function XAuthControl({ session }: { session: WalletSession }) {
     };
   }, [me, open]);
 
+  async function refreshStocks(walletAddr: string) {
+    setStocksLoading(true);
+    try {
+      const qs = `?wallet=${encodeURIComponent(walletAddr)}`;
+      const [catRes, actRes] = await Promise.all([
+        fetch(`/api/base/stocks${qs}`, { cache: "no-store" }),
+        fetch(`/api/base/stocks/activity${qs}`, { cache: "no-store" }),
+      ]);
+      if (catRes.ok) {
+        const data = (await catRes.json()) as {
+          stocks?: TokenizedStockRecord[];
+          holdings?: Record<string, StockHolding>;
+        };
+        const holdingsMap = data.holdings ?? {};
+        const positions: WalletStockPosition[] = (data.stocks ?? [])
+          .filter((s) => Boolean(holdingsMap[s.contractAddress.toLowerCase()]))
+          .map((s) => ({ stock: s, holding: holdingsMap[s.contractAddress.toLowerCase()] }))
+          .sort((a, b) => (b.holding.usdValue ?? 0) - (a.holding.usdValue ?? 0));
+        setStockPositions(positions);
+      }
+      if (actRes.ok) {
+        const actData = (await actRes.json()) as { activity?: StockActivityItem[] };
+        setStockActivity(actData.activity ?? []);
+      }
+    } catch {
+      // Keep previous stock state on transient network failure
+    } finally {
+      setStocksLoading(false);
+    }
+  }
+
   async function refreshBalance() {
     if (!me?.walletAddress) return;
     setRefreshing(true);
     try {
-      setBalance(billUnitsToUsdc(await readArcUsdcBalance(me.walletAddress as `0x${string}`)));
+      const [arcBal] = await Promise.all([
+        readArcUsdcBalance(me.walletAddress as `0x${string}`),
+        refreshStocks(me.walletAddress),
+      ]);
+      setBalance(billUnitsToUsdc(arcBal));
     } catch {
       setBalance(null);
     } finally {
@@ -432,6 +531,16 @@ export default function XAuthControl({ session }: { session: WalletSession }) {
                       {balance ?? "—"}
                       <Unit />
                     </p>
+                    {stockPositions.length > 0 ? (
+                      <p className="wallet-stocks-summary">
+                        + {stockPositions.length}{" "}
+                        {stockPositions.length === 1 ? "stock" : "stocks"} on {BASE_LABEL}
+                        {(() => {
+                          const total = stockPositions.reduce((sum, p) => sum + (p.holding.usdValue ?? 0), 0);
+                          return total > 0 ? ` · ${formatUsd(total)}` : "";
+                        })()}
+                      </p>
+                    ) : null}
                   </div>
 
                   <div className="wallet-tabs">
@@ -458,9 +567,127 @@ export default function XAuthControl({ session }: { session: WalletSession }) {
                     {tab === "info" ? (
                       <>
                         <p className="wallet-note">
-                          A Splitsy wallet on <b>{ARC_LABEL}</b>, tied to <OwnHandle me={me} />. Pay and get paid in
-                          USDC — no crypto setup needed.
+                          A Splitsy wallet on <b>{ARC_LABEL}</b> &amp; <b>{BASE_LABEL}</b>, tied to <OwnHandle me={me} />.
+                          Hold USDC and tokenized stocks — no crypto setup needed.
                         </p>
+
+                        {/* ── Base Tokenized Stock Holdings ── */}
+                        <div className="wallet-band">
+                          <div className="iou-rail">
+                            <span>stocks · {BASE_LABEL.toLowerCase()}</span>
+                            <span>
+                              {stocksLoading && stockPositions.length === 0
+                                ? "reading…"
+                                : stockPositions.length === 0
+                                  ? "none held"
+                                  : (() => {
+                                      const total = stockPositions.reduce((sum, p) => sum + (p.holding.usdValue ?? 0), 0);
+                                      return total > 0 ? formatUsd(total) : `${stockPositions.length} held`;
+                                    })()}
+                            </span>
+                          </div>
+
+                          {stockPositions.length > 0 ? (
+                            <div className="wallet-rows wallet-stock-rows">
+                              {stockPositions.map(({ stock, holding }) => {
+                                const isExpanded = expandedStock === stock.contractAddress;
+                                const latestInbound = stockActivity.find(
+                                  (a) =>
+                                    a.direction === "in" &&
+                                    a.tokenAddress.toLowerCase() === stock.contractAddress.toLowerCase(),
+                                );
+                                return (
+                                  <div className="wallet-stock-item" key={stock.contractAddress}>
+                                    <button
+                                      type="button"
+                                      className="lp-row wallet-stock-row"
+                                      aria-expanded={isExpanded}
+                                      onClick={() =>
+                                        setExpandedStock(isExpanded ? null : stock.contractAddress)
+                                      }
+                                    >
+                                      <span className="wallet-stock-left">
+                                        <WalletStockLogo
+                                          underlyingTicker={stock.underlyingTicker}
+                                          iconUrl={stock.iconUrl}
+                                        />
+                                        <span className="wallet-stock-meta">
+                                          <span className="wallet-stock-sym">{stock.symbol}</span>
+                                          <span className="lp-row-body">
+                                            {formatShares(holding.uiBalance)} sh
+                                            {latestInbound ? (
+                                              <>
+                                                {" "}
+                                                · from <CounterpartyLabel cp={latestInbound.counterparty} />
+                                              </>
+                                            ) : null}
+                                          </span>
+                                        </span>
+                                      </span>
+                                      <span className="wallet-amount">
+                                        {holding.usdValue !== null
+                                          ? formatUsd(holding.usdValue)
+                                          : `${formatShares(holding.uiBalance)} sh`}
+                                      </span>
+                                    </button>
+
+                                    {isExpanded ? (
+                                      <div className="wallet-stock-detail">
+                                        <p className="wallet-note">
+                                          <b>{stock.name}</b>
+                                          {stock.navPrice !== null ? ` · ${formatUsd(stock.navPrice)} nav` : ""}
+                                          {Math.abs(stock.multiplier - 1) > 0.00005
+                                            ? ` · ${stock.multiplier.toFixed(4)}× split adj.`
+                                            : ""}
+                                        </p>
+                                        {latestInbound ? (
+                                          <p className="wallet-note">
+                                            Last received{" "}
+                                            <b>
+                                              {formatShares(latestInbound.uiShares)} {latestInbound.symbol}
+                                            </b>{" "}
+                                            from <CounterpartyLabel cp={latestInbound.counterparty} />
+                                            {latestInbound.source === "escrow-released" ? " (via escrow)" : ""}
+                                            {latestInbound.timestamp
+                                              ? ` on ${new Date(latestInbound.timestamp).toLocaleDateString()}`
+                                              : ""}
+                                            .
+                                          </p>
+                                        ) : null}
+                                        <div className="wallet-stock-links">
+                                          {latestInbound?.explorerUrl ? (
+                                            <a
+                                              href={latestInbound.explorerUrl}
+                                              target="_blank"
+                                              rel="noreferrer"
+                                              className="settle-trigger wallet-out"
+                                            >
+                                              received tx
+                                              <ArrowUpRight className="lp-row-out" size={12} />
+                                            </a>
+                                          ) : null}
+                                          <a
+                                            href={baseAddressUrl(stock.contractAddress)}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            className="settle-trigger wallet-out"
+                                          >
+                                            token on {BASE_LABEL.toLowerCase()}
+                                            <ArrowUpRight className="lp-row-out" size={12} />
+                                          </a>
+                                        </div>
+                                      </div>
+                                    ) : null}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : !stocksLoading ? (
+                            <p className="wallet-note">
+                              No tokenized stocks on {BASE_LABEL} yet. Stocks sent to your handle appear here automatically.
+                            </p>
+                          ) : null}
+                        </div>
                         {me.walletAddress ? (
                           <div className="wallet-band">
                             <div className="iou-rail">
@@ -553,7 +780,7 @@ export default function XAuthControl({ session }: { session: WalletSession }) {
                         <ExportTab address={me.walletAddress} handle={me.handle} />
                       )
                     ) : (
-                      <HistoryTab />
+                      <HistoryTab stockActivity={stockActivity} />
                     )}
                   </div>
                 </>
@@ -1000,7 +1227,8 @@ function ReceiveTab({ address, copied, onCopy }: { address: string | null; copie
       </div>
       <p className="wallet-proof">{address}</p>
       <p className="wallet-note">
-        Share this address to receive USDC on <b>{ARC_LABEL}</b>.
+        Share this address to receive USDC on <b>{ARC_LABEL}</b> or Coinbase B20 tokenized stocks on{" "}
+        <b>{BASE_LABEL}</b>.
       </p>
     </div>
   );
@@ -1388,12 +1616,15 @@ function SendTab({ balance, onSent, walletAddress, privyUi }: { balance: string 
 
 type WalletTx = { id: string; direction: "in" | "out"; amount: string; address: string; state: string; txHash: string | null; date: string };
 
-function HistoryTab() {
+type HistoryFilter = "all" | "usdc" | "stocks";
+
+function HistoryTab({ stockActivity }: { stockActivity: StockActivityItem[] }) {
   const [txs, setTxs] = useState<WalletTx[] | null>(null);
   // Told apart from "none yet", because the two need different words and the user
   // can act on one of them. See the catch in app/api/wallet/transactions.
   const [unreadable, setUnreadable] = useState(false);
   const [explorer, setExplorer] = useState(ARC_EXPLORER);
+  const [filter, setFilter] = useState<HistoryFilter>("all");
 
   useEffect(() => {
     fetch("/api/wallet/transactions")
@@ -1409,63 +1640,160 @@ function HistoryTab() {
       });
   }, []);
 
-  if (txs === null) return <p className="wallet-note">Reading the chain…</p>;
-  if (unreadable) {
-    return (
-      <p className="wallet-note" data-tone="warn" role="status">
-        Couldn&apos;t read the chain just now, so this list may be incomplete — your balance and
-        your money are unaffected. Try again in a moment.
-      </p>
-    );
-  }
-  if (txs.length === 0) return <p className="wallet-note">No transactions yet.</p>;
+  if (txs === null && stockActivity.length === 0) return <p className="wallet-note">Reading the chain…</p>;
+
+  type MergedRow =
+    | { kind: "usdc"; sortAt: number; tx: WalletTx }
+    | { kind: "stock"; sortAt: number; item: StockActivityItem };
+
+  const merged: MergedRow[] = [
+    ...(filter === "stocks"
+      ? []
+      : (txs ?? []).map((tx) => ({
+          kind: "usdc" as const,
+          sortAt: tx.date ? Date.parse(tx.date) || 0 : 0,
+          tx,
+        }))),
+    ...(filter === "usdc"
+      ? []
+      : stockActivity.map((item) => ({
+          kind: "stock" as const,
+          sortAt: item.timestamp ? Date.parse(item.timestamp) || 0 : 0,
+          item,
+        }))),
+  ].sort((a, b) => b.sortAt - a.sortAt);
 
   return (
-    <div className="wallet-rows">
-      {txs.map((t) => {
-        const inbound = t.direction === "in";
-        const other = t.address ? `${t.address.slice(0, 6)}…${t.address.slice(-4)}` : "—";
-        // A row that is also a link out is an <a class="lp-row">; one with no hash
-        // to point at yet is the same row without the link, so the list keeps its
-        // rhythm while a transaction confirms.
-        const body = (
-          <>
-            <span>
-              <span className="wallet-dir" data-in={inbound ? "" : undefined}>
-                {inbound ? "received" : "sent"}
-              </span>
-              <span className="lp-row-body">
-                {" "}
-                {inbound ? "from" : "to"} {other}
-                {t.date ? ` · ${new Date(t.date).toLocaleDateString()}` : ""}
-              </span>
-            </span>
-            <span className="wallet-amount">
-              <span className="wallet-dir" data-in={inbound ? "" : undefined}>
-                {inbound ? "+" : "−"}
-                {t.amount}
-              </span>
-              {t.txHash ? <ArrowUpRight className="lp-row-out" size={12} /> : null}
-            </span>
-          </>
-        );
-        return t.txHash ? (
-          <a
-            key={t.id}
-            href={`${explorer}/tx/${t.txHash}`}
-            target="_blank"
-            rel="noreferrer"
-            className="lp-row"
-            aria-label={`${inbound ? "Received" : "Sent"} ${t.amount} USDC — view on explorer`}
-          >
-            {body}
-          </a>
-        ) : (
-          <div key={t.id} className="lp-row">
-            {body}
-          </div>
-        );
-      })}
+    <div>
+      {stockActivity.length > 0 ? (
+        <div className="wallet-history-filters">
+          {(
+            [
+              { id: "all", label: "all" },
+              { id: "usdc", label: "usdc" },
+              { id: "stocks", label: `stocks (${stockActivity.length})` },
+            ] as const
+          ).map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              className="iou-provider"
+              data-active={filter === f.id}
+              onClick={() => setFilter(f.id)}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {unreadable && filter !== "stocks" && merged.length === 0 ? (
+        <p className="wallet-note" data-tone="warn" role="status">
+          Couldn&apos;t read the chain just now, so this list may be incomplete — your balance and
+          your money are unaffected. Try again in a moment.
+        </p>
+      ) : merged.length === 0 ? (
+        <p className="wallet-note">No transactions yet.</p>
+      ) : (
+        <div className="wallet-rows">
+          {merged.map((row) => {
+            if (row.kind === "usdc") {
+              const t = row.tx;
+              const inbound = t.direction === "in";
+              const other = t.address ? `${t.address.slice(0, 6)}…${t.address.slice(-4)}` : "—";
+              const body = (
+                <>
+                  <span>
+                    <span className="wallet-dir" data-in={inbound ? "" : undefined}>
+                      {inbound ? "received" : "sent"}
+                    </span>
+                    <span className="lp-row-body">
+                      {" "}
+                      {inbound ? "from" : "to"} {other}
+                      {t.date ? ` · ${new Date(t.date).toLocaleDateString()}` : ""}
+                    </span>
+                  </span>
+                  <span className="wallet-amount">
+                    <span className="wallet-dir" data-in={inbound ? "" : undefined}>
+                      {inbound ? "+" : "−"}
+                      {t.amount}
+                    </span>
+                    {t.txHash ? <ArrowUpRight className="lp-row-out" size={12} /> : null}
+                  </span>
+                </>
+              );
+              return t.txHash ? (
+                <a
+                  key={`usdc-${t.id}`}
+                  href={`${explorer}/tx/${t.txHash}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="lp-row"
+                  aria-label={`${inbound ? "Received" : "Sent"} ${t.amount} USDC — view on explorer`}
+                >
+                  {body}
+                </a>
+              ) : (
+                <div key={`usdc-${t.id}`} className="lp-row">
+                  {body}
+                </div>
+              );
+            }
+
+            const s = row.item;
+            const inbound = s.direction === "in";
+            const body = (
+              <>
+                <span className="wallet-stock-left">
+                  <WalletStockLogo underlyingTicker={s.underlyingTicker} iconUrl={s.iconUrl} />
+                  <span className="wallet-stock-meta">
+                    <span>
+                      <span className="wallet-dir" data-in={inbound ? "" : undefined}>
+                        {s.source === "escrow-pending" && inbound
+                          ? "escrowed"
+                          : inbound
+                            ? "received"
+                            : "sent"}
+                      </span>{" "}
+                      <span className="wallet-stock-sym">{s.symbol}</span>
+                    </span>
+                    <span className="lp-row-body">
+                      {inbound ? "from " : "to "}
+                      <CounterpartyLabel cp={s.counterparty} />
+                      {s.source === "escrow-released" ? " · escrow" : ""}
+                      {s.timestamp ? ` · ${new Date(s.timestamp).toLocaleDateString()}` : ""}
+                    </span>
+                  </span>
+                </span>
+                <span className="wallet-amount">
+                  <span className="wallet-dir" data-in={inbound ? "" : undefined}>
+                    {inbound ? "+" : "−"}
+                    {formatShares(s.uiShares, 4)}
+                  </span>
+                  {s.explorerUrl ? <ArrowUpRight className="lp-row-out" size={12} /> : null}
+                </span>
+              </>
+            );
+
+            return s.explorerUrl ? (
+              <a
+                key={`stock-${s.id}`}
+                href={s.explorerUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="lp-row"
+                aria-label={`${inbound ? "Received" : "Sent"} ${formatShares(s.uiShares)} ${s.symbol} — view on ${BASE_LABEL}`}
+              >
+                {body}
+              </a>
+            ) : (
+              <div key={`stock-${s.id}`} className="lp-row">
+                {body}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

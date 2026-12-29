@@ -1,5 +1,6 @@
 "use client";
 
+import * as Dialog from "@radix-ui/react-dialog";
 import confetti from "canvas-confetti";
 import gsap from "gsap";
 import { ChevronDown, ExternalLink, Mail, Wallet } from "lucide-react";
@@ -8,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConnectButton } from "@rainbow-me/rainbowkit";
 import { erc20Abi, getAddress, isAddress, parseUnits } from "viem";
 import { waitForTransactionReceipt } from "wagmi/actions";
+import type { StockActivityItem } from "@/app/api/base/stocks/activity/route";
 import { BASE, BASE_LABEL, baseTxUrl } from "@/lib/base-chain";
 import { B20_STOCK_ABI, type StockHolding, type TokenizedStockRecord } from "@/lib/base-stocks";
 import {
@@ -28,7 +30,7 @@ import {
 import { providerDisplay } from "@/lib/provider-display";
 import type { IdentityProvider } from "@/lib/types";
 import { baseWalletClient, wagmiConfig } from "@/lib/wagmi";
-import { DISCORD_PATH } from "./ProviderTag";
+import { DISCORD_PATH, ProviderIcon } from "./ProviderTag";
 import { payErrorMessage, walletPost } from "./signed-send";
 
 type OpenStockEscrow = {
@@ -167,6 +169,7 @@ export default function IouStocksMode({
   const [useMaxRaw, setUseMaxRaw] = useState(false);
 
   const [eligible, setEligible] = useState(false);
+  const [eligibilityOpen, setEligibilityOpen] = useState(false);
   const [preflight, setPreflight] = useState<PreflightState>({ status: "idle" });
   const [busy, setBusy] = useState(false);
   const [fauceting, setFauceting] = useState(false);
@@ -174,6 +177,7 @@ export default function IouStocksMode({
   const [error, setError] = useState("");
   const [socialOpen, setSocialOpen] = useState(false);
   const [recentTxs, setRecentTxs] = useState<RecentStockTx[]>([]);
+  const [activity, setActivity] = useState<StockActivityItem[]>([]);
 
   const ruleRef = useRef<HTMLDivElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -181,19 +185,37 @@ export default function IouStocksMode({
   const preflightAbort = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    let accepted = false;
     try {
-      if (localStorage.getItem(COMPLIANCE_KEY) === "accepted") setEligible(true);
+      accepted = localStorage.getItem(COMPLIANCE_KEY) === "accepted";
     } catch {
       // ignore storage errors
     }
+    // Sync storage or open the eligibility dialog on the next frame after paint
+    // (same pattern as WelcomeDialog.tsx) so SSR/hydration stays clean.
+    const id = requestAnimationFrame(() => {
+      if (accepted) setEligible(true);
+      else setEligibilityOpen(true);
+    });
+    return () => cancelAnimationFrame(id);
   }, []);
 
-  const toggleEligible = () => {
-    const next = !eligible;
-    setEligible(next);
+  const confirmEligibility = () => {
+    setEligible(true);
+    setEligibilityOpen(false);
+    setError("");
     try {
-      if (next) localStorage.setItem(COMPLIANCE_KEY, "accepted");
-      else localStorage.removeItem(COMPLIANCE_KEY);
+      localStorage.setItem(COMPLIANCE_KEY, "accepted");
+    } catch {
+      // ignore
+    }
+  };
+
+  const revokeEligibility = () => {
+    setEligible(false);
+    setEligibilityOpen(false);
+    try {
+      localStorage.removeItem(COMPLIANCE_KEY);
     } catch {
       // ignore
     }
@@ -245,7 +267,10 @@ export default function IouStocksMode({
     setLoadingCatalog(true);
     try {
       const qs = activeWallet ? `?wallet=${encodeURIComponent(activeWallet)}` : "";
-      const res = await fetch(`/api/base/stocks${qs}`, { cache: "no-store" });
+      const [res, actRes] = await Promise.all([
+        fetch(`/api/base/stocks${qs}`, { cache: "no-store" }),
+        fetch(`/api/base/stocks/activity${qs}`, { cache: "no-store" }).catch(() => null),
+      ]);
       const data = (await res.json()) as CatalogResponse & { error?: string };
       if (!res.ok) throw new Error(data.error ?? "Could not load Base tokenized stocks.");
       setCatalog(data);
@@ -256,6 +281,10 @@ export default function IouStocksMode({
         const firstHeld = data.stocks.find((s) => data.holdings[s.contractAddress.toLowerCase()]);
         return (firstHeld ?? data.stocks[0])?.contractAddress ?? null;
       });
+      if (actRes?.ok) {
+        const actData = (await actRes.json()) as { activity?: StockActivityItem[] };
+        setActivity(actData.activity ?? []);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load Base tokenized stocks.");
     } finally {
@@ -463,7 +492,7 @@ export default function IouStocksMode({
       return;
     }
     if (!eligible) {
-      setError("Confirm non-US eligible jurisdiction below before transferring B20 stocks.");
+      setEligibilityOpen(true);
       return;
     }
 
@@ -691,9 +720,17 @@ export default function IouStocksMode({
     Boolean(resolved) &&
     !resolved?.self &&
     Boolean(effectiveShares) &&
-    eligible &&
     preflight.status !== "error" &&
     preflight.status !== "checking";
+
+  const recentTxHashes = useMemo(
+    () => new Set(recentTxs.map((tx) => tx.txHash.toLowerCase())),
+    [recentTxs],
+  );
+  const visibleActivity = useMemo(
+    () => activity.filter((a) => !a.txHash || !recentTxHashes.has(a.txHash.toLowerCase())),
+    [activity, recentTxHashes],
+  );
 
   const ethZero = catalog?.ethBalance !== null && catalog?.ethBalance !== undefined && Number(catalog.ethBalance) === 0;
   const activeError = error || resolveError || (preflight.status === "error" ? preflight.message : "");
@@ -969,9 +1006,10 @@ export default function IouStocksMode({
           ) : null}
 
           <button
-            className="iou-provider"
+            className="iou-provider iou-stock-elig-trigger"
             data-active={eligible}
-            onClick={toggleEligible}
+            data-attention={!eligible ? "true" : undefined}
+            onClick={() => setEligibilityOpen(true)}
             type="button"
             title="Coinbase Tokenized Stocks (B20) are available only to eligible non-US jurisdictions"
           >
@@ -1116,7 +1154,10 @@ export default function IouStocksMode({
           </div>
         ))}
 
-        {heldStocks.length === 0 && recentTxs.length === 0 && (catalog?.escrow?.openDeposits?.length ?? 0) === 0 ? (
+        {heldStocks.length === 0 &&
+        recentTxs.length === 0 &&
+        visibleActivity.length === 0 &&
+        (catalog?.escrow?.openDeposits?.length ?? 0) === 0 ? (
           <p className="iou-empty">
             No tokenized stock balances on {BASE_LABEL} yet. Click {selectedStock?.symbol ?? "the ticker"} above to
             browse Coinbase B20 stocks.
@@ -1150,7 +1191,147 @@ export default function IouStocksMode({
             );
           })
         )}
+
+        {visibleActivity.length > 0 ? (
+          <>
+            <div className="iou-ledger-head iou-stock-activity-head">
+              <span>recent {BASE_LABEL.toLowerCase()} transfers</span>
+              <span>
+                {visibleActivity.length} {visibleActivity.length === 1 ? "transfer" : "transfers"}
+              </span>
+            </div>
+            {visibleActivity.map((item) => {
+              const inbound = item.direction === "in";
+              const cp = item.counterparty;
+              const cpDisplay =
+                cp.handle && cp.provider
+                  ? providerDisplay({ provider: cp.provider, handle: cp.handle, avatarUrl: cp.avatarUrl })
+                  : null;
+              return (
+                <div
+                  className="iou-row"
+                  data-state={item.source === "escrow-pending" ? "escrowed" : "settled"}
+                  key={item.id}
+                >
+                  <span className="iou-row-recall" style={{ cursor: "default" }}>
+                    <InlineStockLogo
+                      symbol={item.symbol}
+                      underlyingTicker={item.underlyingTicker}
+                      iconUrl={item.iconUrl}
+                      className="iou-stock-row-logo"
+                    />
+                    <span className={inbound ? "iou-stock-status-ok" : undefined}>
+                      {item.source === "escrow-pending" && inbound
+                        ? "Escrowed"
+                        : inbound
+                          ? "Received"
+                          : "Sent"}
+                    </span>{" "}
+                    {formatShares(item.uiShares, 6)} {item.symbol} {inbound ? "from" : "to"}{" "}
+                    {cpDisplay ? (
+                      <span className="iou-stock-cp">
+                        <ProviderIcon provider={cpDisplay.provider} size={13} />
+                        {cpDisplay.prefix}
+                        {cpDisplay.label}
+                      </span>
+                    ) : (
+                      shortAddress(cp.address)
+                    )}
+                    <span className="iou-row-note">
+                      {item.source === "escrow-released" ? " · via escrow" : ""}
+                      {item.timestamp ? ` · ${new Date(item.timestamp).toLocaleDateString()}` : ""}
+                    </span>
+                  </span>
+                  {item.explorerUrl && item.txHash ? (
+                    <a className="iou-row-tx" href={item.explorerUrl} rel="noreferrer" target="_blank">
+                      {shortAddress(item.txHash)}
+                      <ExternalLink size={11} />
+                    </a>
+                  ) : null}
+                  <span className="iou-row-amount">
+                    {item.usdValue !== null
+                      ? formatUsd(item.usdValue)
+                      : `${formatShares(item.uiShares)} sh`}
+                  </span>
+                </div>
+              );
+            })}
+          </>
+        ) : null}
       </div>
+
+      {/* ── Non-US Eligibility Confirmation Popup (matches .flow-panel style) ── */}
+      <Dialog.Root open={eligibilityOpen} onOpenChange={setEligibilityOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="flow-backdrop" />
+          <Dialog.Content
+            aria-describedby="stock-elig-desc"
+            className="flow-panel iou-stock-elig-panel"
+          >
+            <div className="bill-poster-head">
+              <span className="settle-label">Eligibility · {BASE_LABEL} B20</span>
+              <Dialog.Close aria-label="Close" className="welcome-close">
+                ✕
+              </Dialog.Close>
+            </div>
+            <Dialog.Title className="flow-title">
+              {eligible ? "Non-US eligibility confirmed." : "Non-US eligibility required."}
+            </Dialog.Title>
+            <Dialog.Description className="bill-poster-note" id="stock-elig-desc">
+              Coinbase Tokenized Stocks (B20 / ERC-8056) on {BASE_LABEL} are restricted to eligible
+              non-US jurisdictions. Confirm before sending or escrowing shares.
+            </Dialog.Description>
+
+            <ul className="iou-stock-elig-list">
+              <li>
+                You are not a U.S. person and are not located in the United States or any restricted
+                jurisdiction.
+              </li>
+              <li>
+                Transfers are subject to Coinbase B20 onchain compliance policies on {BASE_LABEL}.
+              </li>
+            </ul>
+
+            <div className="bill-poster-foot flow-foot iou-stock-elig-foot">
+              {eligible ? (
+                <>
+                  <button
+                    className="iou-provider bill-toggle"
+                    onClick={revokeEligibility}
+                    type="button"
+                  >
+                    Revoke confirmation
+                  </button>
+                  <button
+                    className="settle-action iou-stock-elig-confirm"
+                    onClick={() => setEligibilityOpen(false)}
+                    type="button"
+                  >
+                    done ›
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    className="iou-provider bill-toggle"
+                    onClick={() => setEligibilityOpen(false)}
+                    type="button"
+                  >
+                    Not now
+                  </button>
+                  <button
+                    className="settle-action iou-stock-elig-confirm"
+                    onClick={confirmEligibility}
+                    type="button"
+                  >
+                    I confirm — outside the US ›
+                  </button>
+                </>
+              )}
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </>
   );
 }

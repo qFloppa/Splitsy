@@ -5547,6 +5547,65 @@ select.settle-trigger option {
   background: var(--accent-strong);
 }
 
+.iou-stock-elig-trigger[data-attention="true"] {
+  color: var(--warning-text);
+  font-weight: 500;
+}
+
+.iou-stock-elig-trigger[data-attention="true"]::before {
+  background: var(--warning-text);
+}
+
+.iou-stock-elig-panel {
+  z-index: 999990;
+  border-top-color: var(--accent);
+}
+
+.iou-stock-elig-list {
+  list-style: none;
+  margin: 1.35rem 0 0;
+  padding: 0;
+  border-top: 1px solid var(--pay-poster-rule);
+}
+
+.iou-stock-elig-list li {
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--pay-poster-rule);
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--pay-poster-fg);
+}
+
+.iou-stock-elig-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.25rem;
+}
+
+.iou-stock-elig-confirm {
+  margin-top: 0;
+  font-size: clamp(1.15rem, 0.95rem + 0.8vw, 1.5rem);
+  color: var(--accent-strong);
+}
+
+.iou-stock-elig-confirm:hover,
+.iou-stock-elig-confirm:focus-visible {
+  color: var(--pay-poster-fg);
+}
+
+.iou-stock-activity-head {
+  margin-top: 1.65rem;
+}
+
+.iou-stock-cp {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25em;
+  vertical-align: baseline;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .iou-rail-tab::after, .iou-stock-chevron { transition: none; }
 }
@@ -8779,6 +8838,119 @@ mark.doc-mark {
 /* Arriving money is the same event a settled bill is, so it takes --success
    rather than a green of its own. */
 .wallet-figure[data-tone="ok"] { color: var(--success); }
+
+.wallet-stocks-summary {
+  margin: 0.45rem 0 0;
+  font-size: 0.78rem;
+  letter-spacing: 0.01em;
+  color: var(--pay-poster-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.wallet-stock-rows {
+  margin-top: 0.55rem;
+  max-height: 11.5rem;
+}
+
+.wallet-stock-item {
+  border-bottom: 1px solid var(--pay-poster-rule);
+}
+
+.wallet-stock-item:last-child {
+  border-bottom: 0;
+}
+
+.wallet-stock-row {
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  border-bottom: 0 !important;
+}
+
+.wallet-stock-left {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.wallet-stock-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--pay-poster-fg) 8%, var(--pay-poster-bg));
+  box-shadow: inset 0 0 0 1px var(--pay-poster-rule);
+}
+
+.wallet-stock-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.wallet-stock-logo-fallback {
+  font-family: var(--font-clash), system-ui, sans-serif;
+  font-size: 0.56rem;
+  font-weight: 600;
+  color: var(--pay-poster-dim);
+  line-height: 1;
+}
+
+.wallet-stock-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.wallet-stock-sym {
+  font-weight: 500;
+  color: var(--pay-poster-fg);
+}
+
+.wallet-stock-detail {
+  padding: 0 0 0.7rem 1.95rem;
+}
+
+.wallet-stock-detail .wallet-note {
+  margin-top: 0.25rem;
+  font-size: 0.76rem;
+}
+
+.wallet-stock-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.9rem;
+  margin-top: 0.45rem;
+}
+
+.wallet-stock-links .wallet-out {
+  margin-top: 0;
+  font-size: 0.74rem;
+}
+
+.wallet-cp {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22em;
+  color: var(--pay-poster-fg);
+}
+
+.wallet-history-filters {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  margin-bottom: 0.65rem;
+}
 
 /* The tab rail. Four .bill-toggle words; the live one goes to ink and draws its
    own rule, which is the same mark the header's view pair and the dashboard's

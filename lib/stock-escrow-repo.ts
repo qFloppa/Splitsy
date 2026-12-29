@@ -93,6 +93,31 @@ export async function getDepositorOpenStockDeposits(
   return (data as StockEscrowDepositRow[]) ?? [];
 }
 
+/**
+ * Fetch open & released stock escrow deposits sent TO a social user's
+ * (provider, handle) so they can see who sent them stocks and track the
+ * deposit/release transactions even after auto-release on sign-in.
+ */
+export async function getRecipientStockDeposits(
+  provider: string,
+  handle: string,
+  limit = 25,
+): Promise<StockEscrowDepositRow[]> {
+  const client = createSupabaseServerClient();
+  if (!client) return [];
+  const { data, error } = await client
+    .from("base_stock_escrow_deposits")
+    .select("*")
+    .eq("chain_id", BASE.chainId)
+    .eq("provider", provider.toLowerCase())
+    .eq("handle", normalizeHandle(handle))
+    .in("status", ["open", "released"])
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  if (error) return [];
+  return (data as StockEscrowDepositRow[]) ?? [];
+}
+
 export async function markStockDepositReleased(
   escrowAddress: string,
   depositId: string,

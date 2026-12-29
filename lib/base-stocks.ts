@@ -17,6 +17,7 @@ import {
   getAddress,
   http,
   isAddress,
+  parseAbiItem,
   parseUnits,
   type PublicClient,
 } from "viem";
@@ -628,4 +629,154 @@ export async function preflightStockTransfer(args: {
   }
 
   return { ok: true, rawBalance, uiMultiplierWad, ethBalanceWei };
+}
+
+const ERC20_TRANSFER_EVENT = parseAbiItem(
+  "event Transfer(address indexed from, address indexed to, uint256 value)",
+);
+
+export type BaseStockTransfer = {
+  id: string;
+  direction: "in" | "out";
+  tokenAddress: `0x${string}`;
+  symbol: string;
+  name: string;
+  underlyingTicker: string;
+  iconUrl: string | null;
+  rawAmount: string;
+  uiShares: string;
+  usdValue: number | null;
+  counterpartyAddress: `0x${string}`;
+  txHash: `0x${string}`;
+  blockNumber: bigint;
+  timestamp: string | null;
+};
+
+const STOCK_LOGS_CHUNK = 9_500n;
+const STOCK_LOGS_LOOKBACK = 150_000n; // ~3.5 days on Base (2s blocks)
+const STOCK_LOGS_BUDGET_MS = 3_500;
+
+/**
+ * Read recent onchain B20 stock Transfer logs on Base for a wallet, walking
+ * newest-first under a strict time budget so public Base RPCs stay fast.
+ * Only inspects verified catalog contract addresses.
+ */
+export async function readWalletStockTransfers(
+  wallet: `0x${string}`,
+  stocks: TokenizedStockRecord[],
+  opts?: { budgetMs?: number; lookbackBlocks?: bigint; limit?: number },
+): Promise<BaseStockTransfer[]> {
+  if (stocks.length === 0) return [];
+  const client = getBasePublicClient();
+  const self = getAddress(wallet);
+  const byAddress = new Map<string, TokenizedStockRecord>();
+  const addresses: `0x${string}`[] = [];
+  for (const s of stocks) {
+    byAddress.set(s.contractAddress.toLowerCase(), s);
+    addresses.push(s.contractAddress);
+  }
+
+  const budgetMs = opts?.budgetMs ?? STOCK_LOGS_BUDGET_MS;
+  const lookback = opts?.lookbackBlocks ?? STOCK_LOGS_LOOKBACK;
+  const limit = opts?.limit ?? 30;
+  const deadline = Date.now() + budgetMs;
+
+  const head = await client.getBlockNumber();
+  const oldest = head > lookback ? head - lookback : 0n;
+
+  type RawLog = {
+    address: `0x${string}`;
+    transactionHash: `0x${string}` | null;
+    logIndex: number | null;
+    blockNumber: bigint | null;
+    args: { from?: `0x${string}`; to?: `0x${string}`; value?: bigint };
+  };
+
+  const collected: RawLog[] = [];
+
+  for (let toBlock = head; toBlock > oldest; ) {
+    const fromBlock = toBlock - STOCK_LOGS_CHUNK > oldest ? toBlock - STOCK_LOGS_CHUNK : oldest;
+    const baseFilter = {
+      address: addresses.length === 1 ? addresses[0] : addresses,
+      event: ERC20_TRANSFER_EVENT,
+      fromBlock,
+      toBlock,
+      strict: true,
+    } as const;
+
+    const [incoming, outgoing] = await Promise.all([
+      client.getLogs({ ...baseFilter, args: { to: self } }).catch(() => []),
+      client.getLogs({ ...baseFilter, args: { from: self } }).catch(() => []),
+    ]);
+
+    collected.push(...(incoming as RawLog[]), ...(outgoing as RawLog[]));
+    toBlock = fromBlock - 1n;
+    if (collected.length >= limit * 2 || Date.now() > deadline) break;
+  }
+
+  // Dedupe by txHash + logIndex and sort newest block first.
+  const seen = new Set<string>();
+  const unique: RawLog[] = [];
+  for (const log of collected) {
+    if (!log.transactionHash || log.blockNumber === null) continue;
+    const key = `${log.transactionHash.toLowerCase()}:${log.logIndex ?? 0}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(log);
+  }
+  unique.sort((a, b) => Number((b.blockNumber ?? 0n) - (a.blockNumber ?? 0n)));
+  const top = unique.slice(0, limit);
+
+  // Resolve timestamps for unique blocks in parallel (bounded to top rows).
+  const uniqueBlocks = [...new Set(top.map((l) => l.blockNumber!).filter(Boolean))];
+  const blockTimes = new Map<bigint, string>();
+  await Promise.all(
+    uniqueBlocks.slice(0, 15).map(async (bn) => {
+      try {
+        const blk = await client.getBlock({ blockNumber: bn });
+        blockTimes.set(bn, new Date(Number(blk.timestamp) * 1000).toISOString());
+      } catch {
+        // timestamp optional
+      }
+    }),
+  );
+
+  const out: BaseStockTransfer[] = [];
+  for (const log of top) {
+    const stock = byAddress.get(log.address.toLowerCase());
+    if (!stock || !log.transactionHash || log.blockNumber === null) continue;
+    const fromAddr = log.args.from ? getAddress(log.args.from) : null;
+    const toAddr = log.args.to ? getAddress(log.args.to) : null;
+    const value = log.args.value ?? 0n;
+    if (!fromAddr || !toAddr || value <= 0n) continue;
+
+    const inbound = toAddr.toLowerCase() === self.toLowerCase();
+    const counterparty = inbound ? fromAddr : toAddr;
+    const multWad = multiplierToWad(stock.multiplier);
+    const uiShares = rawUnitsToUiShares(value, stock.decimals, multWad);
+    const numShares = Number(uiShares);
+    const usdValue =
+      stock.navPrice !== null && Number.isFinite(numShares)
+        ? Number((numShares * stock.navPrice).toFixed(2))
+        : null;
+
+    out.push({
+      id: `${log.transactionHash.toLowerCase()}:${log.logIndex ?? 0}`,
+      direction: inbound ? "in" : "out",
+      tokenAddress: stock.contractAddress,
+      symbol: stock.symbol,
+      name: stock.name,
+      underlyingTicker: stock.underlyingTicker,
+      iconUrl: stock.iconUrl,
+      rawAmount: value.toString(),
+      uiShares,
+      usdValue,
+      counterpartyAddress: counterparty,
+      txHash: log.transactionHash,
+      blockNumber: log.blockNumber,
+      timestamp: blockTimes.get(log.blockNumber) ?? null,
+    });
+  }
+
+  return out;
 }
