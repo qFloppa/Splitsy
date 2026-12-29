@@ -23,6 +23,7 @@ export type BaseProfile = {
   chainId: number;
   rpcUrl: string;
   explorerUrl: string;
+  blockscoutUrl: string;
   usdcAddress: `0x${string}`;
   /** eip155:<chainId>, the form Privy and x402 expect. */
   caip2: string;
@@ -35,6 +36,7 @@ export const BASE_PROFILES: Record<BaseNetwork, BaseProfile> = {
     chainId: 8453,
     rpcUrl: "https://mainnet.base.org",
     explorerUrl: "https://basescan.org",
+    blockscoutUrl: "https://base.blockscout.com",
     usdcAddress: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
     caip2: "eip155:8453",
   },
@@ -44,6 +46,7 @@ export const BASE_PROFILES: Record<BaseNetwork, BaseProfile> = {
     chainId: 84532,
     rpcUrl: "https://sepolia.base.org",
     explorerUrl: "https://sepolia.basescan.org",
+    blockscoutUrl: "https://base-sepolia.blockscout.com",
     usdcAddress: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
     caip2: "eip155:84532",
   },

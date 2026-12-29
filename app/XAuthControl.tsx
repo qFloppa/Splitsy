@@ -17,6 +17,8 @@ import { ARC_LABEL, USDC_LABEL, forArcNetwork } from "@/lib/arc-chain";
 import { BASE_LABEL, baseAddressUrl } from "@/lib/base-chain";
 import type { StockHolding, TokenizedStockRecord } from "@/lib/base-stocks";
 import type { StockActivityItem } from "@/app/api/base/stocks/activity/route";
+import type { EnrichedStockAsk } from "@/app/api/base/stocks/asks/route";
+import type { AccountProvider } from "@/lib/types";
 
 type WalletStockPosition = {
   stock: TokenizedStockRecord;
@@ -175,6 +177,7 @@ export default function XAuthControl({ session }: { session: WalletSession }) {
   const [stockPositions, setStockPositions] = useState<WalletStockPosition[]>([]);
   const [stocksLoading, setStocksLoading] = useState(false);
   const [stockActivity, setStockActivity] = useState<StockActivityItem[]>([]);
+  const [incomingStockAsks, setIncomingStockAsks] = useState<EnrichedStockAsk[]>([]);
   const [expandedStock, setExpandedStock] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -267,9 +270,10 @@ export default function XAuthControl({ session }: { session: WalletSession }) {
     setStocksLoading(true);
     try {
       const qs = `?wallet=${encodeURIComponent(walletAddr)}`;
-      const [catRes, actRes] = await Promise.all([
+      const [catRes, actRes, asksRes] = await Promise.all([
         fetch(`/api/base/stocks${qs}`, { cache: "no-store" }),
         fetch(`/api/base/stocks/activity${qs}`, { cache: "no-store" }),
+        fetch(`/api/base/stocks/asks${qs}`, { cache: "no-store" }).catch(() => null),
       ]);
       if (catRes.ok) {
         const data = (await catRes.json()) as {
@@ -286,6 +290,10 @@ export default function XAuthControl({ session }: { session: WalletSession }) {
       if (actRes.ok) {
         const actData = (await actRes.json()) as { activity?: StockActivityItem[] };
         setStockActivity(actData.activity ?? []);
+      }
+      if (asksRes?.ok) {
+        const asksData = (await asksRes.json()) as { incoming?: EnrichedStockAsk[] };
+        setIncomingStockAsks(asksData.incoming ?? []);
       }
     } catch {
       // Keep previous stock state on transient network failure
@@ -686,6 +694,52 @@ export default function XAuthControl({ session }: { session: WalletSession }) {
                             <p className="wallet-note">
                               No tokenized stocks on {BASE_LABEL} yet. Stocks sent to your handle appear here automatically.
                             </p>
+                          ) : null}
+
+                          {incomingStockAsks.length > 0 ? (
+                            <div className="wallet-band">
+                              <div className="iou-rail">
+                                <span>stock requests</span>
+                                <span>{incomingStockAsks.length} open</span>
+                              </div>
+                              <div className="wallet-rows wallet-stock-rows">
+                                {incomingStockAsks.map((ask) => (
+                                  <div className="lp-row" key={ask.id}>
+                                    <span className="wallet-stock-left">
+                                      <WalletStockLogo
+                                        underlyingTicker={ask.underlyingTicker}
+                                        iconUrl={ask.iconUrl}
+                                      />
+                                      <span className="wallet-stock-meta">
+                                        <span className="wallet-stock-sym">
+                                          {formatShares(ask.ui_shares)} {ask.token_symbol}
+                                        </span>
+                                        <span className="lp-row-body">
+                                          asked by{" "}
+                                          <CounterpartyLabel
+                                            cp={{
+                                              address: ask.requester_address,
+                                              handle: ask.requester_handle,
+                                              provider: (ask.requester_provider as AccountProvider | null) ?? null,
+                                              avatarUrl: ask.requester_avatar_url,
+                                            }}
+                                          />
+                                          {ask.note ? ` · ${ask.note}` : ""}
+                                        </span>
+                                      </span>
+                                    </span>
+                                    <span className="wallet-amount">
+                                      {ask.usdValue !== null
+                                        ? formatUsd(ask.usdValue)
+                                        : `${formatShares(ask.ui_shares)} sh`}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                              <p className="wallet-note">
+                                Open the <b>IOU → stocks</b> tab to pay or decline.
+                              </p>
+                            </div>
                           ) : null}
                         </div>
                         {me.walletAddress ? (

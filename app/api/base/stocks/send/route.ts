@@ -12,6 +12,7 @@ import {
 } from "@/lib/base-stocks";
 import { getSessionUser } from "@/lib/session";
 import { verifyWalletUnlock, WALLET_UNLOCK_COOKIE } from "@/lib/session-core";
+import { recordBaseStockTransfer } from "@/lib/stock-transfers-repo";
 import { prepareForUser, relayForUser, userMustSign } from "@/lib/user-signed";
 import { InsufficientFundsError, walletProviderName } from "@/lib/wallet-provider";
 
@@ -179,7 +180,18 @@ export async function POST(request: Request) {
 
     if (relayed instanceof Error) return failed(relayed);
     if ("error" in relayed) return Response.json({ error: relayed.error }, { status: relayed.status });
-    return done(relayed.tx, stock.symbol, "you");
+    return done(relayed.tx, {
+      tokenAddress: stock.contractAddress,
+      symbol: stock.symbol,
+      from,
+      to,
+      rawAmount: rawUnits.toString(),
+      uiShares: rawUnitsToUiShares(rawUnits, stock.decimals, multiplierToWad(stock.multiplier)),
+      signedBy: "you",
+      senderProvider: user.provider !== "wallet" ? user.provider : null,
+      senderHandle: user.provider !== "wallet" ? user.handle : null,
+      senderAvatarUrl: user.provider !== "wallet" ? user.avatar_url : null,
+    });
   }
 
   if (await userMustSign(user.circle_wallet_id)) {
@@ -192,23 +204,62 @@ export async function POST(request: Request) {
   try {
     const { sendQuorumCallOnBase } = await import("@/lib/privy-wallet");
     const tx = await sendQuorumCallOnBase(user.circle_wallet_id, stock.contractAddress, data, 8_000);
-    return done(tx, stock.symbol, "splitsy");
+    return done(tx, {
+      tokenAddress: stock.contractAddress,
+      symbol: stock.symbol,
+      from,
+      to,
+      rawAmount: rawUnits.toString(),
+      uiShares: rawUnitsToUiShares(rawUnits, stock.decimals, multiplierToWad(stock.multiplier)),
+      signedBy: "splitsy",
+      senderProvider: user.provider !== "wallet" ? user.provider : null,
+      senderHandle: user.provider !== "wallet" ? user.handle : null,
+      senderAvatarUrl: user.provider !== "wallet" ? user.avatar_url : null,
+    });
   } catch (err) {
     return failed(err);
   }
 }
 
-function done(tx: { id: string; state: string; txHash?: string | null }, symbol: string, signedBy: "you" | "splitsy") {
+async function done(
+  tx: { id: string; state: string; txHash?: string | null },
+  meta: {
+    tokenAddress: `0x${string}`;
+    symbol: string;
+    from: `0x${string}`;
+    to: `0x${string}`;
+    rawAmount: string;
+    uiShares: string;
+    signedBy: "you" | "splitsy";
+    senderProvider: string | null;
+    senderHandle: string | null;
+    senderAvatarUrl: string | null;
+  },
+) {
   if (tx.state === "FAILED" || tx.state === "DENIED" || tx.state === "CANCELLED") {
-    return Response.json({ error: `${symbol} transfer ${tx.state.toLowerCase()}.` }, { status: 502 });
+    return Response.json({ error: `${meta.symbol} transfer ${tx.state.toLowerCase()}.` }, { status: 502 });
   }
   const hash = tx.txHash ?? tx.id;
+  if (/^0x[0-9a-fA-F]{64}$/.test(hash)) {
+    await recordBaseStockTransfer({
+      txHash: hash,
+      tokenAddress: meta.tokenAddress,
+      tokenSymbol: meta.symbol,
+      fromAddress: meta.from,
+      toAddress: meta.to,
+      rawAmount: meta.rawAmount,
+      uiShares: meta.uiShares,
+      senderProvider: meta.senderProvider,
+      senderHandle: meta.senderHandle,
+      senderAvatarUrl: meta.senderAvatarUrl,
+    }).catch(() => {});
+  }
   return Response.json({
     ok: true,
     txHash: hash,
     explorerUrl: `${BASE.explorerUrl}/tx/${hash}`,
     state: tx.state,
-    signedBy,
+    signedBy: meta.signedBy,
   });
 }
 

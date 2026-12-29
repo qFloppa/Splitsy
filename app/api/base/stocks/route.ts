@@ -1,12 +1,21 @@
 import { BASE, BASE_LABEL } from "@/lib/base-chain";
 import {
+  getBasePublicClient,
   getTokenizedStocksCatalog,
   readBaseEthBalance,
   readWalletStockHoldings,
 } from "@/lib/base-stocks";
 import { getSessionUser } from "@/lib/session";
-import { BASE_STOCK_ESCROW_ADDRESS, isStockEscrowConfigured } from "@/lib/stock-escrow";
-import { getDepositorOpenStockDeposits, type StockEscrowDepositRow } from "@/lib/stock-escrow-repo";
+import {
+  BASE_STOCK_ESCROW_ADDRESS,
+  isStockEscrowConfigured,
+  STOCK_HANDLE_ESCROW_ABI,
+} from "@/lib/stock-escrow";
+import {
+  getDepositorOpenStockDeposits,
+  markStockDepositReclaimed,
+  type StockEscrowDepositRow,
+} from "@/lib/stock-escrow-repo";
 import { getAddress, isAddress } from "viem";
 
 export const runtime = "nodejs";
@@ -42,7 +51,49 @@ export async function GET(request: Request) {
       ]);
       holdings = h;
       ethBalance = eth;
-      openEscrows = esc;
+
+      // Verify each indexed open deposit against onchain StockHandleEscrow so
+      // deposits already reclaimed or released onchain never show a stale
+      // reclaim button that would revert.
+      if (esc.length > 0) {
+        const client = getBasePublicClient();
+        const checks = await client
+          .multicall({
+            contracts: esc.map((dep) => ({
+              address: getAddress(dep.escrow_address),
+              abi: STOCK_HANDLE_ESCROW_ABI,
+              functionName: "deposits" as const,
+              args: [BigInt(dep.deposit_id)] as const,
+            })),
+            allowFailure: true,
+          })
+          .catch(() => null);
+
+        if (checks) {
+          const stillOpen: StockEscrowDepositRow[] = [];
+          const stale: StockEscrowDepositRow[] = [];
+          for (let i = 0; i < esc.length; i++) {
+            const res = checks[i];
+            const dep = esc[i];
+            if (res?.status === "success") {
+              const amount = (res.result as readonly [string, bigint, string, string, bigint])[4];
+              if (amount > 0n) stillOpen.push(dep);
+              else stale.push(dep);
+            } else {
+              // If the RPC call failed for this item, keep it rather than hiding prematurely
+              stillOpen.push(dep);
+            }
+          }
+          openEscrows = stillOpen;
+          if (stale.length > 0) {
+            await Promise.all(
+              stale.map((dep) => markStockDepositReclaimed(dep.escrow_address, dep.deposit_id, null).catch(() => {})),
+            );
+          }
+        } else {
+          openEscrows = esc;
+        }
+      }
     }
 
     return Response.json(

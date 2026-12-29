@@ -10,6 +10,7 @@ import { ConnectButton } from "@rainbow-me/rainbowkit";
 import { erc20Abi, getAddress, isAddress, parseUnits } from "viem";
 import { waitForTransactionReceipt } from "wagmi/actions";
 import type { StockActivityItem } from "@/app/api/base/stocks/activity/route";
+import type { EnrichedStockAsk } from "@/app/api/base/stocks/asks/route";
 import { BASE, BASE_LABEL, baseTxUrl } from "@/lib/base-chain";
 import { B20_STOCK_ABI, type StockHolding, type TokenizedStockRecord } from "@/lib/base-stocks";
 import {
@@ -157,6 +158,8 @@ export default function IouStocksMode({
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<StockFilter>("all");
 
+  const [direction, setDirection] = useState<"send" | "ask">("send");
+  const [note, setNote] = useState("");
   const [target, setTarget] = useState("");
   const [targetFocused, setTargetFocused] = useState(false);
   const [providerPick, setProviderPick] = useState<IdentityProvider>("x");
@@ -174,14 +177,19 @@ export default function IouStocksMode({
   const [busy, setBusy] = useState(false);
   const [fauceting, setFauceting] = useState(false);
   const [reclaimingId, setReclaimingId] = useState<string | null>(null);
+  const [payingAskId, setPayingAskId] = useState<string | null>(null);
+  const [cancellingAskId, setCancellingAskId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [socialOpen, setSocialOpen] = useState(false);
   const [recentTxs, setRecentTxs] = useState<RecentStockTx[]>([]);
   const [activity, setActivity] = useState<StockActivityItem[]>([]);
+  const [incomingAsks, setIncomingAsks] = useState<EnrichedStockAsk[]>([]);
+  const [outgoingAsks, setOutgoingAsks] = useState<EnrichedStockAsk[]>([]);
 
   const ruleRef = useRef<HTMLDivElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const stockTokenRef = useRef<HTMLButtonElement>(null);
+  const verbRef = useRef<HTMLButtonElement>(null);
   const preflightAbort = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -267,9 +275,10 @@ export default function IouStocksMode({
     setLoadingCatalog(true);
     try {
       const qs = activeWallet ? `?wallet=${encodeURIComponent(activeWallet)}` : "";
-      const [res, actRes] = await Promise.all([
+      const [res, actRes, asksRes] = await Promise.all([
         fetch(`/api/base/stocks${qs}`, { cache: "no-store" }),
         fetch(`/api/base/stocks/activity${qs}`, { cache: "no-store" }).catch(() => null),
+        fetch(`/api/base/stocks/asks${qs}`, { cache: "no-store" }).catch(() => null),
       ]);
       const data = (await res.json()) as CatalogResponse & { error?: string };
       if (!res.ok) throw new Error(data.error ?? "Could not load Base tokenized stocks.");
@@ -284,6 +293,14 @@ export default function IouStocksMode({
       if (actRes?.ok) {
         const actData = (await actRes.json()) as { activity?: StockActivityItem[] };
         setActivity(actData.activity ?? []);
+      }
+      if (asksRes?.ok) {
+        const asksData = (await asksRes.json()) as {
+          incoming?: EnrichedStockAsk[];
+          outgoing?: EnrichedStockAsk[];
+        };
+        setIncomingAsks(asksData.incoming ?? []);
+        setOutgoingAsks(asksData.outgoing ?? []);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load Base tokenized stocks.");
@@ -420,10 +437,10 @@ export default function IouStocksMode({
     return () => clearTimeout(timer);
   }, [target, provider, activeWallet]);
 
-  // Live onchain B20 preflight (simulateContract + balance + ETH gas)
+  // Live onchain B20 preflight (simulateContract + balance + ETH gas) — only in send mode
   useEffect(() => {
     preflightAbort.current?.abort();
-    if (!selectedStock || !activeWallet || !resolved || resolved.self || !effectiveShares) {
+    if (direction === "ask" || !selectedStock || !activeWallet || !resolved || resolved.self || !effectiveShares) {
       setPreflight({ status: "idle" });
       return;
     }
@@ -604,6 +621,11 @@ export default function IouStocksMode({
         if (receipt.status === "reverted") {
           throw new Error("Transfer reverted on Base — check B20 compliance policy and balance.");
         }
+        await fetch("/api/base/stocks/record", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ txHash: hash }),
+        }).catch(() => {});
         txHash = hash;
         explorerUrl = baseTxUrl(hash);
       } else {
@@ -671,6 +693,155 @@ export default function IouStocksMode({
     }
   }
 
+  function toggleDirection() {
+    setDirection((d) => (d === "send" ? "ask" : "send"));
+    setError("");
+    setUseMaxRaw(false);
+    if (verbRef.current && !reduced()) {
+      gsap.fromTo(verbRef.current, { y: 5, autoAlpha: 0.35 }, { y: 0, autoAlpha: 1, duration: 0.32, ease: "expo.out" });
+    }
+  }
+
+  async function commitStockAsk() {
+    if (!selectedStock || !target.trim() || !effectiveShares || !activeWallet || busy) return;
+    if (resolved?.self) {
+      setError("You can't ask yourself for stocks.");
+      return;
+    }
+
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch("/api/base/stocks/asks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tokenAddress: selectedStock.contractAddress,
+          shares: effectiveShares,
+          provider,
+          target: target.trim(),
+          requesterAddress: activeWallet,
+          note: note.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Could not send stock request.");
+
+      setAmount("");
+      setNote("");
+      setTarget("");
+      setUseMaxRaw(false);
+      void fetchCatalog();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not send stock request.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCommit() {
+    if (direction === "ask") return commitStockAsk();
+    return commitStockSend();
+  }
+
+  async function handlePayAsk(ask: EnrichedStockAsk) {
+    if (!activeWallet || payingAskId) return;
+    if (!eligible) {
+      setEligibilityOpen(true);
+      return;
+    }
+    setPayingAskId(ask.id);
+    setError("");
+    try {
+      let txHash = "";
+      if (signer === "social") {
+        const res = await walletPost("/api/base/stocks/send", {
+          tokenAddress: ask.token_address,
+          to: ask.requester_address,
+          shares: ask.ui_shares,
+        });
+        if (!res.ok) throw new Error(payErrorMessage(res.error));
+        txHash = String(res.data.txHash ?? res.data.txId ?? "");
+      } else if (signer === "wallet") {
+        const stock = catalog?.stocks.find(
+          (s) => s.contractAddress.toLowerCase() === ask.token_address.toLowerCase(),
+        );
+        const decimals = stock?.decimals ?? 8;
+        const rawUnits = parseUnits(ask.ui_shares, decimals);
+        const walletClient = await baseWalletClient();
+        const hash = await walletClient.writeContract({
+          address: getAddress(ask.token_address),
+          abi: B20_STOCK_ABI,
+          functionName: "transfer",
+          args: [getAddress(ask.requester_address), rawUnits],
+          chain: BASE.chain,
+          account: getAddress(activeWallet),
+        });
+        const receipt = await waitForTransactionReceipt(wagmiConfig, { chainId: BASE.chainId, hash });
+        if (receipt.status === "reverted") {
+          throw new Error("Transfer reverted on Base — check balance and B20 policy.");
+        }
+        await fetch("/api/base/stocks/record", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ txHash: hash }),
+        }).catch(() => {});
+        txHash = hash;
+      } else {
+        throw new Error("Sign in or connect a wallet to pay this stock request.");
+      }
+
+      if (txHash) {
+        await fetch("/api/base/stocks/asks", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: ask.id, action: "paid", txHash }),
+        }).catch(() => {});
+      }
+
+      setIncomingAsks((prev) => prev.filter((a) => a.id !== ask.id));
+      if (!reduced()) {
+        try {
+          void confetti({
+            colors: ["#2775ca", "#3ee6d6", "#17a56b"],
+            origin: { y: 0.5 },
+            particleCount: 110,
+            spread: 68,
+            startVelocity: 36,
+          });
+        } catch {
+          // ignore
+        }
+      }
+      void fetchCatalog();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not pay stock request.");
+    } finally {
+      setPayingAskId(null);
+    }
+  }
+
+  async function handleCancelAsk(ask: EnrichedStockAsk) {
+    if (cancellingAskId) return;
+    setCancellingAskId(ask.id);
+    setError("");
+    try {
+      const res = await fetch("/api/base/stocks/asks", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: ask.id, action: "cancel", wallet: activeWallet }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Could not cancel stock request.");
+      setIncomingAsks((prev) => prev.filter((a) => a.id !== ask.id));
+      setOutgoingAsks((prev) => prev.filter((a) => a.id !== ask.id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not cancel stock request.");
+    } finally {
+      setCancellingAskId(null);
+    }
+  }
+
   async function handleReclaimEscrow(dep: OpenStockEscrow) {
     if (!activeWallet || reclaimingId) return;
     setReclaimingId(dep.deposit_id);
@@ -681,7 +852,31 @@ export default function IouStocksMode({
           escrowAddress: dep.escrow_address,
           depositId: dep.deposit_id,
         });
-        if (!res.ok) throw new Error(payErrorMessage(res.error));
+        if (!res.ok) {
+          if (res.status === 404) {
+            // Already reclaimed or released onchain — drop from UI immediately.
+            setCatalog((prev) =>
+              prev?.escrow
+                ? {
+                    ...prev,
+                    escrow: {
+                      ...prev.escrow,
+                      openDeposits: prev.escrow.openDeposits.filter(
+                        (d) =>
+                          !(
+                            d.escrow_address.toLowerCase() === dep.escrow_address.toLowerCase() &&
+                            d.deposit_id === dep.deposit_id
+                          ),
+                      ),
+                    },
+                  }
+                : prev,
+            );
+            void fetchCatalog();
+            return;
+          }
+          throw new Error(payErrorMessage(res.error));
+        }
       } else if (signer === "wallet") {
         const walletClient = await baseWalletClient();
         const hash = await walletClient.writeContract({
@@ -694,7 +889,36 @@ export default function IouStocksMode({
         });
         const receipt = await waitForTransactionReceipt(wagmiConfig, { chainId: BASE.chainId, hash });
         if (receipt.status === "reverted") throw new Error("Reclaim reverted on Base.");
+
+        await fetch("/api/base/stocks/escrow/reclaim/record", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            escrowAddress: dep.escrow_address,
+            depositId: dep.deposit_id,
+            txHash: hash,
+          }),
+        }).catch(() => {});
       }
+
+      // Optimistically remove the reclaimed deposit so the button disappears immediately.
+      setCatalog((prev) =>
+        prev?.escrow
+          ? {
+              ...prev,
+              escrow: {
+                ...prev.escrow,
+                openDeposits: prev.escrow.openDeposits.filter(
+                  (d) =>
+                    !(
+                      d.escrow_address.toLowerCase() === dep.escrow_address.toLowerCase() &&
+                      d.deposit_id === dep.deposit_id
+                    ),
+                ),
+              },
+            }
+          : prev,
+      );
       void fetchCatalog();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not reclaim escrowed stock.");
@@ -715,13 +939,19 @@ export default function IouStocksMode({
     ) : null;
 
   const ready =
-    Boolean(selectedStock) &&
-    !selectedStock?.transferPaused &&
-    Boolean(resolved) &&
-    !resolved?.self &&
-    Boolean(effectiveShares) &&
-    preflight.status !== "error" &&
-    preflight.status !== "checking";
+    direction === "ask"
+      ? Boolean(selectedStock) &&
+        Boolean(target.trim()) &&
+        !resolved?.self &&
+        Boolean(effectiveShares) &&
+        Boolean(activeWallet)
+      : Boolean(selectedStock) &&
+        !selectedStock?.transferPaused &&
+        Boolean(resolved) &&
+        !resolved?.self &&
+        Boolean(effectiveShares) &&
+        preflight.status !== "error" &&
+        preflight.status !== "checking";
 
   const recentTxHashes = useMemo(
     () => new Set(recentTxs.map((tx) => tx.txHash.toLowerCase())),
@@ -738,9 +968,18 @@ export default function IouStocksMode({
   return (
     <>
       <div className="iou-composer" data-revealed={revealed === null ? undefined : revealed}>
-        {/* ── The Sentence: "Send @alice 1.5 [logo TSLAc]" ─────────────────── */}
+        {/* ── The Sentence: "Send @alice 1.5 [logo TSLAc]" / "Ask @alice for 1.5 [logo TSLAc]" ── */}
         <div className="iou-sentence" data-reveal>
-          <span className="iou-static">Send</span>
+          <button
+            ref={verbRef}
+            type="button"
+            aria-label={`Direction: ${direction === "send" ? "send stocks" : "ask for stocks"}. Tap to flip.`}
+            aria-pressed={direction === "ask"}
+            className="iou-verb"
+            onClick={toggleDirection}
+          >
+            {direction === "send" ? "Send" : "Ask"}
+          </button>
 
           <span className="iou-who">
             {mark}
@@ -775,13 +1014,15 @@ export default function IouStocksMode({
                 onBlur={() => setTargetFocused(false)}
                 onChange={(e) => setTarget(e.target.value.replace(/^@/, ""))}
                 onFocus={() => setTargetFocused(true)}
-                onKeyDown={(e) => e.key === "Enter" && void commitStockSend()}
+                onKeyDown={(e) => e.key === "Enter" && void handleCommit()}
                 placeholder="someone"
                 spellCheck={false}
                 value={target}
               />
             </span>
           </span>
+
+          {direction === "ask" ? <span className="iou-static">for</span> : null}
 
           <span className="iou-money" data-filled={amount !== ""}>
             {unit === "usd" ? <span className="iou-currency">$</span> : null}
@@ -800,7 +1041,7 @@ export default function IouStocksMode({
                     setAmount(e.target.value);
                   }
                 }}
-                onKeyDown={(e) => e.key === "Enter" && void commitStockSend()}
+                onKeyDown={(e) => e.key === "Enter" && void handleCommit()}
                 placeholder="0.00"
                 value={amount}
               />
@@ -833,6 +1074,21 @@ export default function IouStocksMode({
         </div>
 
         <div className="iou-rule" ref={ruleRef} />
+
+        {direction === "ask" ? (
+          <div className="iou-note-wrap" data-reveal>
+            <input
+              aria-label="What for (optional)"
+              autoComplete="off"
+              className="iou-note"
+              maxLength={140}
+              onChange={(e) => setNote(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && void handleCommit()}
+              placeholder="for what? (optional)"
+              value={note}
+            />
+          </div>
+        ) : null}
 
         {/* ── Quiet Editorial Readout under the Rule ───────────────────────── */}
         <div className="iou-stock-readout" data-reveal>
@@ -988,7 +1244,7 @@ export default function IouStocksMode({
             </button>
           ) : null}
 
-          {selectedHolding ? (
+          {direction === "send" && selectedHolding ? (
             <button className="iou-provider" onClick={fillMax} type="button">
               max ({formatShares(selectedHolding.uiBalance)})
             </button>
@@ -1066,19 +1322,132 @@ export default function IouStocksMode({
           className="settle-action"
           data-reveal
           disabled={busy || !ready}
-          onClick={() => void commitStockSend()}
+          onClick={() => void handleCommit()}
           type="button"
         >
           {busy
             ? "…"
-            : `${resolved?.kind === "escrow" ? "escrow" : "send"} ${selectedStock?.symbol ?? "stock"}`}{" "}
+            : direction === "ask"
+              ? "send the ask"
+              : `${resolved?.kind === "escrow" ? "escrow" : "send"} ${selectedStock?.symbol ?? "stock"}`}{" "}
           ›
         </button>
       </div>
 
-      {/* ── Editorial Holdings & Recent Stock Transfers Ledger ─────────────── */}
+      {/* ── Editorial Holdings, Requests & Recent Stock Transfers Ledger ───── */}
       <div className="iou-ledger">
-        <div className="iou-ledger-head">
+        {incomingAsks.length > 0 || outgoingAsks.length > 0 ? (
+          <>
+            <div className="iou-ledger-head">
+              <span>stock requests</span>
+              <span>
+                {incomingAsks.length + outgoingAsks.length}{" "}
+                {incomingAsks.length + outgoingAsks.length === 1 ? "open" : "open"}
+              </span>
+            </div>
+
+            {incomingAsks.map((ask) => {
+              const reqDisplay =
+                ask.requester_handle && ask.requester_provider
+                  ? providerDisplay({
+                      provider: ask.requester_provider as IdentityProvider,
+                      handle: ask.requester_handle,
+                      avatarUrl: ask.requester_avatar_url,
+                    })
+                  : null;
+              return (
+                <div className="iou-row" data-state="open" key={ask.id}>
+                  <span className="iou-row-recall" style={{ cursor: "default" }}>
+                    <InlineStockLogo
+                      symbol={ask.token_symbol}
+                      underlyingTicker={ask.underlyingTicker}
+                      iconUrl={ask.iconUrl}
+                      className="iou-stock-row-logo"
+                    />
+                    {reqDisplay ? (
+                      <span className="iou-stock-cp">
+                        <ProviderIcon provider={reqDisplay.provider} size={13} />
+                        {reqDisplay.prefix}
+                        {reqDisplay.label}
+                      </span>
+                    ) : (
+                      shortAddress(ask.requester_address)
+                    )}{" "}
+                    asked for {formatShares(ask.ui_shares, 6)} {ask.token_symbol}
+                    {ask.note ? <span className="iou-row-note"> · {ask.note}</span> : null}
+                  </span>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: "0.75rem" }}>
+                    <button
+                      className="iou-provider"
+                      data-active="true"
+                      disabled={payingAskId === ask.id}
+                      onClick={() => void handlePayAsk(ask)}
+                      type="button"
+                    >
+                      {payingAskId === ask.id ? "paying…" : "pay ›"}
+                    </button>
+                    <button
+                      className="iou-provider"
+                      disabled={cancellingAskId === ask.id}
+                      onClick={() => void handleCancelAsk(ask)}
+                      type="button"
+                    >
+                      {cancellingAskId === ask.id ? "…" : "decline"}
+                    </button>
+                  </span>
+                </div>
+              );
+            })}
+
+            {outgoingAsks.map((ask) => {
+              const targetDisplay =
+                ask.target_provider !== "wallet"
+                  ? providerDisplay({
+                      provider: ask.target_provider as IdentityProvider,
+                      handle: ask.target_handle,
+                    })
+                  : null;
+              return (
+                <div className="iou-row" data-state="escrowed" key={ask.id}>
+                  <span className="iou-row-recall" style={{ cursor: "default" }}>
+                    <InlineStockLogo
+                      symbol={ask.token_symbol}
+                      underlyingTicker={ask.underlyingTicker}
+                      iconUrl={ask.iconUrl}
+                      className="iou-stock-row-logo"
+                    />
+                    Asked{" "}
+                    {targetDisplay ? (
+                      <span className="iou-stock-cp">
+                        <ProviderIcon provider={targetDisplay.provider} size={13} />
+                        {targetDisplay.prefix}
+                        {targetDisplay.label}
+                      </span>
+                    ) : (
+                      shortAddress(ask.target_handle)
+                    )}{" "}
+                    for {formatShares(ask.ui_shares, 6)} {ask.token_symbol}
+                    <span className="iou-row-note">
+                      {ask.note ? ` · ${ask.note}` : ""} · waiting
+                    </span>
+                  </span>
+                  <button
+                    className="iou-provider"
+                    disabled={cancellingAskId === ask.id}
+                    onClick={() => void handleCancelAsk(ask)}
+                    type="button"
+                  >
+                    {cancellingAskId === ask.id ? "…" : "cancel"}
+                  </button>
+                </div>
+              );
+            })}
+          </>
+        ) : null}
+
+        <div
+          className={`iou-ledger-head${incomingAsks.length > 0 || outgoingAsks.length > 0 ? " iou-stock-activity-head" : ""}`}
+        >
           <span className="iou-ledger-left">
             <span>{BASE_LABEL.toLowerCase()} holdings</span>
             <button

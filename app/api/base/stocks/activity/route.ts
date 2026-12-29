@@ -11,6 +11,7 @@ import {
   getRecipientStockDeposits,
   type StockEscrowDepositRow,
 } from "@/lib/stock-escrow-repo";
+import { getWalletBaseStockTransfers } from "@/lib/stock-transfers-repo";
 import type { AccountProvider } from "@/lib/types";
 import { getUsersByWallets } from "@/lib/users-repo";
 
@@ -42,14 +43,17 @@ export type StockActivityItem = {
   timestamp: string | null;
 };
 
-// Returns recent Base B20 tokenized stock activity (received & sent) for a
-// user's wallet, enriched with:
-//   1. Escrow deposit/release records for the signed-in social user's handle
-//      (so a recipient always sees who sent them stocks even after auto-release
-//      or outside the recent onchain log window).
-//   2. Recent onchain B20 Transfer logs on Base for direct transfers.
-//   3. Reverse wallet -> social handle lookup so counterparties render as
-//      "@alice" instead of raw 0x addresses whenever they are Splitsy users.
+// Returns Base B20 tokenized stock activity (received & sent) for a user's
+// wallet by merging three sources:
+//   1. `base_stock_transfers` Supabase journal — instant record of direct
+//      Splitsy stock transfers (works even before indexers catch up).
+//   2. Onchain Base ERC-20 transfers via Blockscout v2 (with RPC fallback) —
+//      covers ALL historical raw transfers & external transfers.
+//   3. `base_stock_escrow_deposits` — attributes released escrow transfers
+//      back to the human depositor_address and shows pending escrows.
+//
+// All counterparty addresses are batch-resolved via `getUsersByWallets` so
+// Splitsy social users always display as their social handle (e.g. @alice).
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const queryWallet = url.searchParams.get("wallet")?.trim() ?? "";
@@ -63,15 +67,26 @@ export async function GET(request: Request) {
   }
 
   if (!targetWallet && !user) {
-    return Response.json({ activity: [], network: { mode: BASE.network, chainId: BASE.chainId, label: BASE_LABEL, explorerUrl: BASE.explorerUrl } });
+    return Response.json({
+      activity: [],
+      network: {
+        mode: BASE.network,
+        chainId: BASE.chainId,
+        label: BASE_LABEL,
+        explorerUrl: BASE.explorerUrl,
+      },
+    });
   }
 
   try {
     const { stocks, byAddress } = await getTokenizedStocksCatalog();
 
-    const [onchainTransfers, recipientEscrows] = await Promise.all([
+    const [onchainTransfers, journalTransfers, recipientEscrows] = await Promise.all([
       targetWallet
         ? readWalletStockTransfers(targetWallet, stocks).catch(() => [])
+        : Promise.resolve([]),
+      targetWallet
+        ? getWalletBaseStockTransfers(targetWallet).catch(() => [])
         : Promise.resolve([]),
       user && user.provider !== "wallet"
         ? getRecipientStockDeposits(user.provider, user.handle).catch(() => [])
@@ -103,11 +118,17 @@ export async function GET(request: Request) {
       timestamp: string | null;
     }> = [];
 
+    const seenTxHashes = new Set<string>();
     const includedEscrowKeys = new Set<string>();
     const escrowAddrLower = BASE_STOCK_ESCROW_ADDRESS.toLowerCase();
+    const selfLower = targetWallet?.toLowerCase() ?? "";
 
+    // 1. Onchain transfers (Blockscout v2 / Base RPC) — authoritative chain history.
     for (const tx of onchainTransfers) {
-      const matchedEscrow = escrowByReleaseTx.get(tx.txHash.toLowerCase());
+      const txLower = tx.txHash.toLowerCase();
+      seenTxHashes.add(txLower);
+
+      const matchedEscrow = escrowByReleaseTx.get(txLower);
       if (matchedEscrow) {
         const key = `${matchedEscrow.escrow_address}:${matchedEscrow.deposit_id}`;
         includedEscrowKeys.add(key);
@@ -129,8 +150,6 @@ export async function GET(request: Request) {
         continue;
       }
 
-      // Skip outbound transfers to the escrow contract if it's an escrow deposit
-      // (those are tracked separately under open escrows in the composer).
       const isToEscrow =
         tx.direction === "out" &&
         tx.counterpartyAddress.toLowerCase() === escrowAddrLower;
@@ -152,18 +171,53 @@ export async function GET(request: Request) {
       });
     }
 
-    // Add any recipient escrow deposits (open or older released) not already
-    // represented in the recent onchain log window.
+    // 2. Direct transfer journal (catches brand-new transfers immediately before
+    //    Blockscout indexes them, or if Blockscout is briefly unavailable).
+    for (const row of journalTransfers) {
+      const txLower = row.tx_hash.toLowerCase();
+      if (seenTxHashes.has(txLower)) continue;
+      seenTxHashes.add(txLower);
+
+      const stock: TokenizedStockRecord | undefined = byAddress.get(row.token_address.toLowerCase());
+      const inbound = row.to_address.toLowerCase() === selfLower;
+      const counterpartyAddress = inbound ? row.from_address : row.to_address;
+      const numShares = Number(row.ui_shares);
+      const usdValue =
+        stock?.navPrice !== null && stock?.navPrice !== undefined && Number.isFinite(numShares)
+          ? Number((numShares * stock.navPrice).toFixed(2))
+          : null;
+
+      rawItems.push({
+        id: `journal-${txLower}`,
+        direction: inbound ? "in" : "out",
+        source: "direct",
+        tokenAddress: stock?.contractAddress ?? row.token_address,
+        symbol: stock?.symbol ?? row.token_symbol,
+        name: stock?.name ?? row.token_symbol,
+        underlyingTicker: stock?.underlyingTicker ?? row.token_symbol.replace(/c$/, ""),
+        iconUrl: stock?.iconUrl ?? null,
+        uiShares: row.ui_shares,
+        usdValue,
+        counterpartyAddress,
+        txHash: row.tx_hash,
+        timestamp: row.created_at,
+      });
+    }
+
+    // 3. Recipient escrow deposits (pending or released outside the recent page).
     for (const dep of recipientEscrows) {
       const key = `${dep.escrow_address}:${dep.deposit_id}`;
       if (includedEscrowKeys.has(key)) continue;
+      const hash = dep.status === "released" ? dep.release_tx_hash ?? dep.tx_hash : dep.tx_hash;
+      if (hash && seenTxHashes.has(hash.toLowerCase())) continue;
+
       const stock: TokenizedStockRecord | undefined = byAddress.get(dep.token_address.toLowerCase());
       const numShares = Number(dep.ui_shares);
       const usdValue =
         stock?.navPrice !== null && stock?.navPrice !== undefined && Number.isFinite(numShares)
           ? Number((numShares * stock.navPrice).toFixed(2))
           : null;
-      const hash = dep.status === "released" ? dep.release_tx_hash ?? dep.tx_hash : dep.tx_hash;
+
       rawItems.push({
         id: `escrow-${key}`,
         direction: "in",
@@ -181,12 +235,28 @@ export async function GET(request: Request) {
       });
     }
 
+    const journalByTx = new Map(journalTransfers.map((r) => [r.tx_hash.toLowerCase(), r]));
+
     // Resolve all counterparty addresses to Splitsy social handles in one batch.
     const usersByWallet = await getUsersByWallets(rawItems.map((i) => i.counterpartyAddress));
 
     const activity: StockActivityItem[] = rawItems
       .map((item) => {
         const matchedUser = usersByWallet.get(item.counterpartyAddress.toLowerCase());
+        const journalRow = item.txHash ? journalByTx.get(item.txHash.toLowerCase()) : undefined;
+        // For inbound direct transfers sent from a user's browser wallet while
+        // signed into Splitsy socially, fall back to the journaled sender identity.
+        const fallbackSender =
+          !matchedUser &&
+          item.direction === "in" &&
+          journalRow?.sender_handle &&
+          journalRow?.sender_provider
+            ? {
+                handle: journalRow.sender_handle,
+                provider: journalRow.sender_provider as AccountProvider,
+                avatarUrl: journalRow.sender_avatar_url,
+              }
+            : null;
         return {
           id: item.id,
           direction: item.direction,
@@ -200,9 +270,9 @@ export async function GET(request: Request) {
           usdValue: item.usdValue,
           counterparty: {
             address: item.counterpartyAddress,
-            handle: matchedUser?.handle ?? null,
-            provider: matchedUser?.provider ?? null,
-            avatarUrl: matchedUser?.avatarUrl ?? null,
+            handle: matchedUser?.handle ?? fallbackSender?.handle ?? null,
+            provider: matchedUser?.provider ?? fallbackSender?.provider ?? null,
+            avatarUrl: matchedUser?.avatarUrl ?? fallbackSender?.avatarUrl ?? null,
           },
           txHash: item.txHash,
           explorerUrl: item.txHash ? baseTxUrl(item.txHash) : null,
@@ -228,7 +298,7 @@ export async function GET(request: Request) {
       },
       {
         headers: {
-          "Cache-Control": "private, max-age=15, stale-while-revalidate=30",
+          "Cache-Control": "private, max-age=10, stale-while-revalidate=20",
         },
       },
     );

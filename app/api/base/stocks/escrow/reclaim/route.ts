@@ -74,6 +74,8 @@ export async function POST(request: Request) {
     .catch(() => null);
 
   if (!held || held[4] === 0n) {
+    // Sync stale index row so the UI drops the reclaim button on refresh.
+    await markStockDepositReclaimed(escrowAddr, depositIdStr, null).catch(() => {});
     return Response.json({ error: "That deposit has already been released or reclaimed." }, { status: 404 });
   }
   if (held[0].toLowerCase() !== from.toLowerCase()) {

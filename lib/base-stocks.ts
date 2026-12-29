@@ -652,14 +652,100 @@ export type BaseStockTransfer = {
   timestamp: string | null;
 };
 
-const STOCK_LOGS_CHUNK = 9_500n;
-const STOCK_LOGS_LOOKBACK = 150_000n; // ~3.5 days on Base (2s blocks)
-const STOCK_LOGS_BUDGET_MS = 3_500;
+const STOCK_LOGS_CHUNK = 199n; // Public Base RPCs cap eth_getLogs to 200 blocks
+const STOCK_LOGS_LOOKBACK = 4_000n;
+const STOCK_LOGS_BUDGET_MS = 3_000;
+
+type BlockscoutTransferItem = {
+  transaction_hash?: string;
+  tx_hash?: string;
+  log_index?: number | string;
+  block_number?: number | string;
+  timestamp?: string | null;
+  from?: { hash?: string } | null;
+  to?: { hash?: string } | null;
+  token?: { address?: string; address_hash?: string } | null;
+  total?: { value?: string } | null;
+};
+
+async function readBlockscoutStockTransfers(
+  self: `0x${string}`,
+  byAddress: Map<string, TokenizedStockRecord>,
+  limit: number,
+): Promise<BaseStockTransfer[] | null> {
+  const url = `${BASE.blockscoutUrl}/api/v2/addresses/${self}/token-transfers?type=ERC-20`;
+  const res = await fetch(url, {
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+    signal: AbortSignal.timeout(4_500),
+  }).catch(() => null);
+  if (!res || !res.ok) return null;
+
+  const data = (await res.json().catch(() => null)) as { items?: BlockscoutTransferItem[] } | null;
+  if (!Array.isArray(data?.items)) return null;
+
+  const out: BaseStockTransfer[] = [];
+  for (const item of data.items) {
+    const tokenRaw = item.token?.address_hash ?? item.token?.address ?? "";
+    const stock = byAddress.get(tokenRaw.toLowerCase());
+    if (!stock) continue;
+
+    const hash = item.transaction_hash ?? item.tx_hash ?? "";
+    const fromRaw = item.from?.hash ?? "";
+    const toRaw = item.to?.hash ?? "";
+    const valStr = item.total?.value ?? "";
+    if (!/^0x[0-9a-fA-F]{64}$/.test(hash) || !isAddress(fromRaw) || !isAddress(toRaw) || !/^\d+$/.test(valStr)) {
+      continue;
+    }
+
+    const value = BigInt(valStr);
+    if (value <= 0n) continue;
+
+    const fromAddr = getAddress(fromRaw);
+    const toAddr = getAddress(toRaw);
+    const inbound = toAddr.toLowerCase() === self.toLowerCase();
+    const counterparty = inbound ? fromAddr : toAddr;
+    const multWad = multiplierToWad(stock.multiplier);
+    const uiShares = rawUnitsToUiShares(value, stock.decimals, multWad);
+    const numShares = Number(uiShares);
+    const usdValue =
+      stock.navPrice !== null && Number.isFinite(numShares)
+        ? Number((numShares * stock.navPrice).toFixed(2))
+        : null;
+
+    const logIndex = Number(item.log_index ?? 0);
+    const blockNumber = item.block_number ? BigInt(item.block_number) : 0n;
+
+    out.push({
+      id: `${hash.toLowerCase()}:${Number.isFinite(logIndex) ? logIndex : 0}`,
+      direction: inbound ? "in" : "out",
+      tokenAddress: stock.contractAddress,
+      symbol: stock.symbol,
+      name: stock.name,
+      underlyingTicker: stock.underlyingTicker,
+      iconUrl: stock.iconUrl,
+      rawAmount: value.toString(),
+      uiShares,
+      usdValue,
+      counterpartyAddress: counterparty,
+      txHash: hash as `0x${string}`,
+      blockNumber,
+      timestamp: item.timestamp ?? null,
+    });
+
+    if (out.length >= limit) break;
+  }
+
+  return out;
+}
 
 /**
- * Read recent onchain B20 stock Transfer logs on Base for a wallet, walking
- * newest-first under a strict time budget so public Base RPCs stay fast.
- * Only inspects verified catalog contract addresses.
+ * Read recent onchain B20 stock Transfer history on Base for a wallet.
+ *
+ * Uses Base Blockscout's free v2 token-transfers API first (full history in one
+ * request, bypassing public Base RPC's 200-block `eth_getLogs` range cap), and
+ * falls back to bounded 199-block `eth_getLogs` chunks if Blockscout is down.
+ * Only returns transfers for verified catalog contract addresses.
  */
 export async function readWalletStockTransfers(
   wallet: `0x${string}`,
@@ -667,7 +753,6 @@ export async function readWalletStockTransfers(
   opts?: { budgetMs?: number; lookbackBlocks?: bigint; limit?: number },
 ): Promise<BaseStockTransfer[]> {
   if (stocks.length === 0) return [];
-  const client = getBasePublicClient();
   const self = getAddress(wallet);
   const byAddress = new Map<string, TokenizedStockRecord>();
   const addresses: `0x${string}`[] = [];
@@ -676,9 +761,16 @@ export async function readWalletStockTransfers(
     addresses.push(s.contractAddress);
   }
 
+  const limit = opts?.limit ?? 30;
+
+  // Primary: Blockscout v2 indexed ERC-20 transfers (covers full history).
+  const indexed = await readBlockscoutStockTransfers(self, byAddress, limit);
+  if (indexed !== null) return indexed;
+
+  // Fallback: bounded 199-block eth_getLogs walk on Base RPC.
+  const client = getBasePublicClient();
   const budgetMs = opts?.budgetMs ?? STOCK_LOGS_BUDGET_MS;
   const lookback = opts?.lookbackBlocks ?? STOCK_LOGS_LOOKBACK;
-  const limit = opts?.limit ?? 30;
   const deadline = Date.now() + budgetMs;
 
   const head = await client.getBlockNumber();
