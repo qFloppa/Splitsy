@@ -119,5 +119,8 @@ export default defineConfig({
   },
   verify: {
     blockscout: { enabled: true },
+    etherscan: {
+      apiKey: configVariable("ETHERSCAN_API_KEY"),
+    },
   },
 });

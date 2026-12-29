@@ -18,7 +18,7 @@
     "deploy:base:stock-escrow": "node --env-file=.env.local ./node_modules/hardhat/dist/src/cli.js run --network baseSepolia scripts/deploy-stock-handle-escrow.ts",
     "deploy:base-mainnet:stock-escrow": "node --env-file=.env.local ./node_modules/hardhat/dist/src/cli.js run --network baseMainnet scripts/deploy-stock-handle-escrow.ts",
     "deploy:base:test-stocks": "node --env-file=.env.local ./node_modules/hardhat/dist/src/cli.js run --network baseSepolia scripts/deploy-base-test-stocks.ts",
-    "mint:base:test-stock": "node --env-file=.env.local ./node_modules/hardhat/dist/src/cli.js run --network baseSepolia scripts/mint-base-test-stock.ts",
+    "mint:base:test-stock": "node --experimental-strip-types --env-file=.env.local scripts/mint-base-test-stock.ts",
     "scout:setup": "node --experimental-strip-types --env-file=.env.local scripts/scout-setup.ts",
     "settler:setup": "node --experimental-strip-types --env-file=.env.local scripts/settler-setup.ts",
     "agents:setup": "node --experimental-strip-types --env-file=.env.local scripts/service-agents-setup.ts",

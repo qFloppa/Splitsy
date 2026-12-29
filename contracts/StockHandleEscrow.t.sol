@@ -138,4 +138,26 @@ contract StockHandleEscrowTest is Test {
     vm.expectRevert(abi.encodeWithSelector(StockHandleEscrow.NoSuchDeposit.selector, id));
     escrow.release(id, bob, deadline, goodSig);
   }
+
+  function test_RejectsMalleableHighSSignature() public {
+    vm.prank(alice);
+    uint256 id = escrow.deposit(address(stockA), BOB_HANDLE, 10_000_000);
+
+    uint256 deadline = block.timestamp + 600;
+    bytes32 structHash = keccak256(abi.encode(escrow.RELEASE_TYPEHASH(), id, bob, deadline));
+    bytes32 digest = keccak256(abi.encodePacked("\x19\x01", escrow.DOMAIN_SEPARATOR(), structHash));
+    (uint8 v, bytes32 r, bytes32 s) = vm.sign(ATTESTER_PK, digest);
+
+    uint256 curveOrder = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
+    bytes32 malleableS = bytes32(curveOrder - uint256(s));
+    uint8 malleableV = v == 27 ? 28 : 27;
+    bytes memory malleableSig = abi.encodePacked(r, malleableS, malleableV);
+
+    vm.expectRevert(StockHandleEscrow.BadSignature.selector);
+    escrow.release(id, bob, deadline, malleableSig);
+
+    // Original low-s signature still succeeds
+    escrow.release(id, bob, deadline, abi.encodePacked(r, s, v));
+    assertEq(stockA.balanceOf(bob), 10_000_000);
+  }
 }

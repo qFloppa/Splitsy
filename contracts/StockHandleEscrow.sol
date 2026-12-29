@@ -164,7 +164,7 @@ contract StockHandleEscrow is ReentrancyGuard {
     uint256 maxScaled = uint256(maxReleasesPerDay) * _COUNT_SCALE;
     uint256 currentScaled = _releaseBucketScaled();
     if (currentScaled + _COUNT_SCALE > maxScaled) {
-      revert DailyLimitExceeded((maxScaled - currentScaled) / _COUNT_SCALE);
+      revert DailyLimitExceeded(0);
     }
 
     bytes32 structHash = keccak256(abi.encode(RELEASE_TYPEHASH, id, to, deadline));
@@ -223,7 +223,7 @@ contract StockHandleEscrow is ReentrancyGuard {
     bytes32 s = bytes32(signature[32:64]);
     uint8 v = uint8(signature[64]);
 
-    if (uint256(s) > _HALF_CURVE_ORDER) {
+    if (uint256(s) == 0 || uint256(s) > _HALF_CURVE_ORDER) {
       revert BadSignature();
     }
     if (v != 27 && v != 28) {
