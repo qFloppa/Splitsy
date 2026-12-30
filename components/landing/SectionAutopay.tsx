@@ -58,7 +58,7 @@ export function SectionAutopay() {
       <div className="lp-measure">
         <div className="bill-poster-head">
           <span className="settle-label" data-reveal="item">
-            <span className="lp-step">03</span> Agents that pay
+            <span className="lp-step">04</span> Agents that pay
           </span>
           <span className="bill-poster-fact" data-reveal="item">
             one agent per account · its own USDC on Arc

@@ -20,22 +20,14 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const ADDR_RE = /^0x[a-fA-F0-9]{40}$/;
+const MAX_QUERY_WALLETS = 5;
 
-// Every read below is PUBLIC on-chain data (registry bills, participants,
-// recurring tabs) or the public reputation mirror — the browser already reads
-// the same via viem elsewhere. So the endpoint accepts explicit wallet
-// address(es) to scope to: a non-custodial user has no social session, and a
-// dual-identity user's browser-wallet bills would otherwise be invisible. The
-// session wallet is only a fallback when the client sends no address.
-//
-// `extra` carries addresses the SERVER knows about and the client cannot be asked
-// to supply — today that is the user's slot, the address a bill named as their
-// debtor if they were tagged before they joined. It is always included, never
-// only-as-fallback: a client that sends its own wallets must not thereby drop the
-// debts recorded against its slot.
 function parseWallets(url: URL, sessionWallet: string | null, extra: string[] = []): `0x${string}`[] {
   const raw = (url.searchParams.get("wallets") ?? "").split(",");
-  const fromQuery = raw.map((w) => w.trim().toLowerCase()).filter((w) => ADDR_RE.test(w));
+  const fromQuery = raw
+    .map((w) => w.trim().toLowerCase())
+    .filter((w) => ADDR_RE.test(w))
+    .slice(0, MAX_QUERY_WALLETS);
   const base = fromQuery.length > 0 ? fromQuery : sessionWallet ? [sessionWallet.toLowerCase()] : [];
   const all = [...base, ...extra.map((w) => w.trim().toLowerCase()).filter((w) => ADDR_RE.test(w))];
   return [...new Set(all)] as `0x${string}`[];
@@ -215,13 +207,17 @@ export async function GET(request: Request) {
     ...treasuryCreated.flatMap((b) => b.participants.map((p) => p.addr)),
     ...treasuryOwed.map((b) => b.splitter),
   ];
-  // Overwrites (not `if (!identities[key])`) so the live handle beats the snapshot.
-  for (const [addr, user] of await getUsersByWallets(counterpartyAddresses)) {
-    identities[addr.toLowerCase()] = {
-      handle: user.handle,
-      provider: user.provider,
-      avatarUrl: user.avatarUrl,
-    };
+  // Enrich counterparty addresses with live Splitsy handles ONLY for signed-in
+  // sessions (matches /api/identity's session gate so unauthenticated callers
+  // cannot scrape wallet -> handle/email mappings).
+  if (user) {
+    for (const [addr, matched] of await getUsersByWallets(counterpartyAddresses)) {
+      identities[addr.toLowerCase()] = {
+        handle: matched.handle,
+        provider: matched.provider,
+        avatarUrl: matched.avatarUrl,
+      };
+    }
   }
 
   const treasury = buildTreasury({

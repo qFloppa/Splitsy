@@ -2024,6 +2024,8 @@ export default function HomeClient({
 
     try {
       setBillState("working");
+      setDebtMessages((current) => ({ ...current, [debtKey]: { tone: "neutral", message: `Switching to ${ARC_LABEL}…` } }));
+      await ensureBillSplitWalletOnArc(wallet);
       setDebtMessages((current) => ({ ...current, [debtKey]: { tone: "neutral", message: "Claiming paid funds." } }));
       await claimBillFunds({ ...wallet, billId: debt.billId, amount });
       setBillState("success");
@@ -3090,11 +3092,13 @@ export default function HomeClient({
                         session instead — but the widget costs nothing idle and
                         rendering it unconditionally avoids a second code path. */}
                     {turnstileSiteKey ? (
-                      <Turnstile
-                        ref={turnstileRef}
-                        siteKey={turnstileSiteKey}
-                        options={{ appearance: "interaction-only", size: "flexible", theme: "auto" }}
-                      />
+                      <div className="bill-turnstile">
+                        <Turnstile
+                          ref={turnstileRef}
+                          siteKey={turnstileSiteKey}
+                          options={{ appearance: "interaction-only", size: "normal", theme: "auto" }}
+                        />
+                      </div>
                     ) : null}
                   </form>
                 </div>

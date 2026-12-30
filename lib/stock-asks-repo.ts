@@ -196,6 +196,20 @@ export async function getOpenStockAsksForUser(args: {
   };
 }
 
+export async function isStockAskTxHashUsed(txHash: string): Promise<boolean> {
+  const client = createSupabaseServerClient();
+  if (!client) return false;
+  const { data, error } = await client
+    .from("base_stock_asks")
+    .select("id")
+    .eq("chain_id", BASE.chainId)
+    .eq("paid_tx_hash", txHash.toLowerCase())
+    .limit(1)
+    .maybeSingle();
+  if (error) return true; // fail closed on DB error to prevent replay
+  return Boolean(data);
+}
+
 export async function markStockAskPaid(id: string, txHash: string): Promise<void> {
   const client = requireClient();
   const { error } = await client
@@ -206,7 +220,8 @@ export async function markStockAskPaid(id: string, txHash: string): Promise<void
       paid_at: new Date().toISOString(),
     })
     .eq("id", id)
-    .eq("chain_id", BASE.chainId);
+    .eq("chain_id", BASE.chainId)
+    .eq("status", "open");
   if (error) throw new Error(`Failed to mark stock ask paid: ${error.message}`);
 }
 

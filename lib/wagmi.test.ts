@@ -80,3 +80,32 @@ test("arcWalletClient switches before it reads, not after", () => {
   assert.ok(readAt !== -1, "arcWalletClient no longer calls getWalletClient");
   assert.ok(switchAt < readAt, "arcWalletClient reads the wallet client before switching the chain");
 });
+
+test("every Arc contract write helper ensures the wallet is on Arc before writeContract", () => {
+  const targets = [
+    { file: join("lib", "bill-split-contracts.ts"), guard: "ensureBillSplitWalletOnArc(" },
+    { file: join("lib", "recurring-contracts.ts"), guard: "ensureRecurringWalletOnArc(" },
+  ];
+
+  for (const { file, guard } of targets) {
+    const source = readFileSync(file, "utf8");
+    const blocks = source.split(/\nexport async function /).slice(1);
+    const missing: string[] = [];
+
+    for (const block of blocks) {
+      const name = block.slice(0, block.indexOf("(")).trim();
+      const writeAt = block.indexOf("walletClient.writeContract(");
+      if (writeAt === -1) continue;
+      const guardAt = block.indexOf(guard);
+      if (guardAt === -1 || guardAt > writeAt) {
+        missing.push(name);
+      }
+    }
+
+    assert.deepEqual(
+      missing,
+      [],
+      `${file} has write helpers that call walletClient.writeContract without ${guard} first: ${missing.join(", ")}`,
+    );
+  }
+});

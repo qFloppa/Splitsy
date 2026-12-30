@@ -1,4 +1,5 @@
 import { getScoutGateway } from "@/lib/scout/wallet";
+import { callerIp, checkResolveIpLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -7,8 +8,14 @@ export const runtime = "nodejs";
 // lands (minutes later). The UI polls this to upgrade "batched abc123" into a
 // real explorer link.
 export async function GET(request: Request) {
-  const id = new URL(request.url).searchParams.get("id");
-  if (!id) return Response.json({ error: "id is required." }, { status: 400 });
+  if (!(await checkResolveIpLimit(callerIp(request)))) {
+    return Response.json({ error: "Too many transfer lookups. Wait a minute." }, { status: 429 });
+  }
+
+  const id = new URL(request.url).searchParams.get("id")?.trim();
+  if (!id || id.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(id)) {
+    return Response.json({ error: "Valid transfer id is required." }, { status: 400 });
+  }
 
   try {
     const transfer = await getScoutGateway().getTransferById(id);

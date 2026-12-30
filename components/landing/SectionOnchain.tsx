@@ -33,7 +33,7 @@ export function SectionOnchain() {
       <div className="lp-measure">
         <div className="bill-poster-head">
           <span className="settle-label" data-reveal="item">
-            <span className="lp-step">07</span> Verification
+            <span className="lp-step">08</span> Verification
           </span>
           <span className="bill-poster-fact" data-reveal="item">
             the preimage is public · the hash is on-chain

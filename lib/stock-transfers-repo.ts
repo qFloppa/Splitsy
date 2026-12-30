@@ -49,7 +49,7 @@ export async function recordBaseStockTransfer(input: {
       sender_handle: input.senderHandle ?? null,
       sender_avatar_url: input.senderAvatarUrl ?? null,
     },
-    { onConflict: "chain_id,tx_hash" },
+    { onConflict: "chain_id,tx_hash", ignoreDuplicates: true },
   );
   if (error) {
     console.error("[base_stock_transfers] failed to record transfer:", error.message);
@@ -67,6 +67,8 @@ export async function getWalletBaseStockTransfers(
   const client = createSupabaseServerClient();
   if (!client) return [];
   const addr = walletAddress.toLowerCase();
+  // Validate before interpolating into PostgREST `.or(...)` filter syntax.
+  if (!/^0x[0-9a-f]{40}$/.test(addr)) return [];
   const { data, error } = await client
     .from("base_stock_transfers")
     .select("*")

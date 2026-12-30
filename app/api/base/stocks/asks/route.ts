@@ -7,12 +7,13 @@ import {
   uiSharesToRawUnits,
 } from "@/lib/base-stocks";
 import { normalizeHandle, validHandle } from "@/lib/iou";
-import { getSessionUser } from "@/lib/session";
+import { getProvenWalletAccount, getSessionUser } from "@/lib/session";
 import {
   cancelStockAsk,
   createStockAsk,
   getOpenStockAsksForUser,
   getStockAskById,
+  isStockAskTxHashUsed,
   markStockAskPaid,
   type BaseStockAskRow,
 } from "@/lib/stock-asks-repo";
@@ -50,16 +51,39 @@ function enrichAsk(
   };
 }
 
+async function resolveVerifiedWallets(
+  user: Awaited<ReturnType<typeof getSessionUser>>,
+  candidateWallet?: string,
+): Promise<string[]> {
+  if (!user) return [];
+  const wallets = new Set<string>();
+  if (user.wallet_address && isAddress(user.wallet_address)) {
+    wallets.add(getAddress(user.wallet_address));
+  }
+  if (user.provider === "wallet" && isAddress(user.provider_user_id)) {
+    wallets.add(getAddress(user.provider_user_id));
+  }
+  if (candidateWallet && isAddress(candidateWallet)) {
+    const checksummed = getAddress(candidateWallet);
+    if (!wallets.has(checksummed)) {
+      const proven = await getProvenWalletAccount(user.id, checksummed).catch(() => null);
+      if (proven) wallets.add(checksummed);
+    }
+  }
+  return [...wallets];
+}
+
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const queryWallet = url.searchParams.get("wallet")?.trim() ?? "";
 
   const user = await getSessionUser().catch(() => null);
-  const walletAddresses: string[] = [];
-  if (queryWallet && isAddress(queryWallet)) walletAddresses.push(getAddress(queryWallet));
-  if (user?.wallet_address && isAddress(user.wallet_address)) walletAddresses.push(getAddress(user.wallet_address));
+  if (!user) {
+    return Response.json({ incoming: [], outgoing: [] });
+  }
+  const walletAddresses = await resolveVerifiedWallets(user, queryWallet);
 
-  if (walletAddresses.length === 0 && !user) {
+  if (walletAddresses.length === 0 && user.provider === "wallet") {
     return Response.json({ incoming: [], outgoing: [] });
   }
 
@@ -90,6 +114,9 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   const user = await getSessionUser().catch(() => null);
+  if (!user) {
+    return Response.json({ error: "Sign in to ask for stocks." }, { status: 401 });
+  }
   const body = (await request.json().catch(() => null)) as {
     tokenAddress?: unknown;
     shares?: unknown;
@@ -105,15 +132,16 @@ export async function POST(request: Request) {
   const noteInput = typeof body?.note === "string" ? body.note.trim() : "";
   const reqAddrInput = typeof body?.requesterAddress === "string" ? body.requesterAddress.trim() : "";
 
+  // Requester address MUST belong to this verified session (or its signed
+  // WALLET_PROOF_COOKIE) — never an arbitrary unverified body address.
+  const verifiedWallets = await resolveVerifiedWallets(user, reqAddrInput);
   const requesterAddress =
-    reqAddrInput && isAddress(reqAddrInput)
+    reqAddrInput && isAddress(reqAddrInput) && verifiedWallets.includes(getAddress(reqAddrInput))
       ? getAddress(reqAddrInput)
-      : user?.wallet_address && isAddress(user.wallet_address)
-        ? getAddress(user.wallet_address)
-        : null;
+      : verifiedWallets[0] ?? null;
 
   if (!requesterAddress) {
-    return Response.json({ error: "Sign in or connect a wallet to ask for stocks." }, { status: 401 });
+    return Response.json({ error: "Sign in or verify your connected wallet to ask for stocks." }, { status: 401 });
   }
   if (!isAddress(tokenInput)) {
     return Response.json({ error: "Select a valid tokenized stock." }, { status: 400 });
@@ -233,11 +261,31 @@ export async function PATCH(request: Request) {
     if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) {
       return Response.json({ error: "Invalid transaction hash." }, { status: 400 });
     }
+    if (await isStockAskTxHashUsed(txHash)) {
+      return Response.json({ error: "That transaction was already used to settle another request." }, { status: 409 });
+    }
 
     try {
-      const receipt = await getBasePublicClient().getTransactionReceipt({ hash: txHash as `0x${string}` });
+      const [{ byAddress }, receipt] = await Promise.all([
+        getTokenizedStocksCatalog().catch(() => ({ byAddress: new Map() })),
+        getBasePublicClient().getTransactionReceipt({ hash: txHash as `0x${string}` }),
+      ]);
       if (receipt.status !== "success") {
         return Response.json({ error: "Transfer reverted on Base." }, { status: 400 });
+      }
+      const stock = findVerifiedStock(ask.token_address, byAddress);
+      let minRequiredRaw = 1n;
+      try {
+        const expected = uiSharesToRawUnits(
+          ask.ui_shares,
+          stock?.decimals ?? 8,
+          multiplierToWad(stock?.multiplier ?? 1),
+        );
+        // Allow up to 1% tolerance for multiplier/rounding drift while blocking
+        // 1-wei spoofing.
+        minRequiredRaw = expected > 100n ? (expected * 99n) / 100n : expected;
+      } catch {
+        minRequiredRaw = 1n;
       }
       const logs = parseEventLogs({
         abi: erc20Abi,
@@ -248,11 +296,11 @@ export async function PATCH(request: Request) {
         (l) =>
           l.address.toLowerCase() === ask.token_address.toLowerCase() &&
           l.args.to.toLowerCase() === ask.requester_address.toLowerCase() &&
-          l.args.value > 0n,
+          l.args.value >= minRequiredRaw,
       );
       if (!matched) {
         return Response.json(
-          { error: "Transaction does not transfer the requested stock to the requester." },
+          { error: "Transaction does not transfer the requested share amount to the requester." },
           { status: 400 },
         );
       }
@@ -266,14 +314,15 @@ export async function PATCH(request: Request) {
     }
   }
 
-  // Cancel / decline: caller must be requester or target (by session or wallet).
-  const callerWallets = new Set<string>();
-  if (typeof body?.wallet === "string" && isAddress(body.wallet.trim())) {
-    callerWallets.add(body.wallet.trim().toLowerCase());
+  // Cancel / decline: caller must be authenticated and proven to be requester or target.
+  if (!user) {
+    return Response.json({ error: "Not signed in." }, { status: 401 });
   }
-  if (user?.wallet_address && isAddress(user.wallet_address)) {
-    callerWallets.add(user.wallet_address.toLowerCase());
-  }
+  const verifiedWallets = await resolveVerifiedWallets(
+    user,
+    typeof body?.wallet === "string" ? body.wallet.trim() : undefined,
+  );
+  const callerWallets = new Set<string>(verifiedWallets.map((w) => w.toLowerCase()));
 
   const isRequester =
     callerWallets.has(ask.requester_address.toLowerCase()) ||

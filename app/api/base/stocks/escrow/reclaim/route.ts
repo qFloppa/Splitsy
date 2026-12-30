@@ -51,10 +51,16 @@ export async function POST(request: Request) {
     signedTransaction?: unknown;
   } | null;
 
-  const escrowAddr =
-    typeof body?.escrowAddress === "string" && isAddress(body.escrowAddress.trim())
-      ? getAddress(body.escrowAddress.trim())
-      : BASE_STOCK_ESCROW_ADDRESS;
+  // Pin strictly to this deployment's StockHandleEscrow contract — never sign
+  // or prepare calls against an arbitrary client-supplied contract address.
+  if (
+    typeof body?.escrowAddress === "string" &&
+    body.escrowAddress.trim() !== "" &&
+    body.escrowAddress.trim().toLowerCase() !== BASE_STOCK_ESCROW_ADDRESS.toLowerCase()
+  ) {
+    return Response.json({ error: "That isn't this deployment's Base stock escrow." }, { status: 400 });
+  }
+  const escrowAddr = BASE_STOCK_ESCROW_ADDRESS;
   const depositIdStr = typeof body?.depositId === "string" ? body.depositId.trim() : "";
   if (!/^\d+$/.test(depositIdStr)) {
     return Response.json({ error: "Invalid deposit id." }, { status: 400 });

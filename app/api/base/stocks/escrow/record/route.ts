@@ -8,6 +8,7 @@ import {
   rawUnitsToUiShares,
 } from "@/lib/base-stocks";
 import { normalizeHandle, validHandle } from "@/lib/iou";
+import { callerIp, checkResolveIpLimit } from "@/lib/rate-limit";
 import {
   BASE_STOCK_ESCROW_ADDRESS,
   handleHash,
@@ -30,6 +31,9 @@ const PROVIDERS: IdentityProvider[] = ["x", "discord", "email"];
 export async function POST(request: Request) {
   if (!isStockEscrowConfigured()) {
     return Response.json({ error: "Base stock escrow is not configured." }, { status: 503 });
+  }
+  if (!(await checkResolveIpLimit(callerIp(request)))) {
+    return Response.json({ error: "Too many requests — wait a moment." }, { status: 429 });
   }
 
   const body = (await request.json().catch(() => null)) as {
@@ -86,15 +90,18 @@ export async function POST(request: Request) {
 
     const { byAddress } = await getTokenizedStocksCatalog().catch(() => ({ byAddress: new Map() }));
     const stock = findVerifiedStock(tokenAddress, byAddress);
-    const decimals = stock?.decimals ?? 8;
-    const mult = multiplierToWad(stock?.multiplier ?? 1);
+    if (!stock) {
+      return Response.json({ error: "Only verified Coinbase B20 tokenized stocks can be recorded." }, { status: 400 });
+    }
+    const decimals = stock.decimals;
+    const mult = multiplierToWad(stock.multiplier);
     const uiShares = rawUnitsToUiShares(match.args.amount, decimals, mult);
 
     await recordStockEscrowDeposit({
       escrowAddress: BASE_STOCK_ESCROW_ADDRESS,
       depositId: match.args.id.toString(),
-      tokenAddress,
-      tokenSymbol: stock?.symbol ?? "STOCK",
+      tokenAddress: stock.contractAddress,
+      tokenSymbol: stock.symbol,
       provider,
       handle: cleanHandle,
       depositorAddress: match.args.depositor,

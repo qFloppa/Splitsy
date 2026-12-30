@@ -28,8 +28,11 @@ export async function triggerAutopay(origin: string, billId: string) {
     console.log(`autopay trigger: no AGENT_SECRET/CRON_SECRET — skipping bill ${billId}`);
     return;
   }
+  // Prefer the configured canonical base URL so an untrusted Host header on a
+  // reverse proxy can never divert Authorization: Bearer <AGENT_SECRET> off-host.
+  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL ?? origin).replace(/\/+$/, "");
   try {
-    const res = await fetch(`${origin}/api/agents/autopay`, {
+    const res = await fetch(`${baseUrl}/api/agents/autopay`, {
       method: "POST",
       headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" },
       cache: "no-store",

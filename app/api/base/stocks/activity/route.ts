@@ -5,7 +5,7 @@ import {
   readWalletStockTransfers,
   type TokenizedStockRecord,
 } from "@/lib/base-stocks";
-import { getSessionUser } from "@/lib/session";
+import { getProvenWalletAccount, getSessionUser } from "@/lib/session";
 import { BASE_STOCK_ESCROW_ADDRESS } from "@/lib/stock-escrow";
 import {
   getRecipientStockDeposits,
@@ -81,11 +81,19 @@ export async function GET(request: Request) {
   try {
     const { stocks, byAddress } = await getTokenizedStocksCatalog();
 
+    const walletOwnedBySession = Boolean(
+      user &&
+        targetWallet &&
+        (user.wallet_address?.toLowerCase() === targetWallet.toLowerCase() ||
+          (user.provider === "wallet" && user.provider_user_id.toLowerCase() === targetWallet.toLowerCase()) ||
+          (await getProvenWalletAccount(user.id, targetWallet).catch(() => null))),
+    );
+
     const [onchainTransfers, journalTransfers, recipientEscrows] = await Promise.all([
       targetWallet
         ? readWalletStockTransfers(targetWallet, stocks).catch(() => [])
         : Promise.resolve([]),
-      targetWallet
+      targetWallet && walletOwnedBySession
         ? getWalletBaseStockTransfers(targetWallet).catch(() => [])
         : Promise.resolve([]),
       user && user.provider !== "wallet"
@@ -237,8 +245,11 @@ export async function GET(request: Request) {
 
     const journalByTx = new Map(journalTransfers.map((r) => [r.tx_hash.toLowerCase(), r]));
 
-    // Resolve all counterparty addresses to Splitsy social handles in one batch.
-    const usersByWallet = await getUsersByWallets(rawItems.map((i) => i.counterpartyAddress));
+    // Resolve counterparty addresses to Splitsy social handles ONLY for
+    // authenticated sessions (matches /api/identity's session gate).
+    const usersByWallet = user
+      ? await getUsersByWallets(rawItems.map((i) => i.counterpartyAddress))
+      : new Map();
 
     const activity: StockActivityItem[] = rawItems
       .map((item) => {

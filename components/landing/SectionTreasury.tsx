@@ -41,7 +41,7 @@ export function SectionTreasury() {
       <div className="lp-measure">
         <div className="bill-poster-head">
           <span className="settle-label" data-reveal="item">
-            <span className="lp-step">08</span> Netting
+            <span className="lp-step">09</span> Netting
           </span>
           <span className="bill-poster-fact" data-reveal="item">
             <b data-count>14</b> transactions become <b>1</b>

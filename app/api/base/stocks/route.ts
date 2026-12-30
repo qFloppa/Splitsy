@@ -5,7 +5,7 @@ import {
   readBaseEthBalance,
   readWalletStockHoldings,
 } from "@/lib/base-stocks";
-import { getSessionUser } from "@/lib/session";
+import { getProvenWalletAccount, getSessionUser } from "@/lib/session";
 import {
   BASE_STOCK_ESCROW_ADDRESS,
   isStockEscrowConfigured,
@@ -44,10 +44,19 @@ export async function GET(request: Request) {
     let openEscrows: StockEscrowDepositRow[] = [];
 
     if (targetWallet) {
+      // Only return off-chain open escrow rows (which carry recipient handles/emails)
+      // when targetWallet is proven to belong to the signed-in session.
+      const walletOwnedBySession = Boolean(
+        user &&
+          (user.wallet_address?.toLowerCase() === targetWallet.toLowerCase() ||
+            (user.provider === "wallet" && user.provider_user_id.toLowerCase() === targetWallet.toLowerCase()) ||
+            (await getProvenWalletAccount(user.id, targetWallet).catch(() => null))),
+      );
+
       const [h, eth, esc] = await Promise.all([
         readWalletStockHoldings(targetWallet, stocks).catch(() => ({})),
         readBaseEthBalance(targetWallet).catch(() => null),
-        getDepositorOpenStockDeposits(targetWallet).catch(() => []),
+        walletOwnedBySession ? getDepositorOpenStockDeposits(targetWallet).catch(() => []) : Promise.resolve([]),
       ]);
       holdings = h;
       ethBalance = eth;

@@ -37,6 +37,9 @@ export async function POST(request: Request) {
   }
 
   const debtsInput = Array.isArray(body.debts) ? body.debts : [];
+  if (debtsInput.length > 50) {
+    return Response.json({ error: "A bill can include at most 50 people." }, { status: 400 });
+  }
   const debts: NewDebt[] = [];
   const ownHandle = user.handle.toLowerCase();
   for (const raw of debtsInput) {
@@ -49,8 +52,8 @@ export async function POST(request: Request) {
     if (!PROVIDERS.includes(provider)) {
       return Response.json({ error: "Unknown provider for a tagged person." }, { status: 400 });
     }
-    if (!handle || !Number.isFinite(amount) || amount <= 0) {
-      return Response.json({ error: "Each debt needs a handle and a positive amount." }, { status: 400 });
+    if (!handle || !Number.isFinite(amount) || amount <= 0 || amount >= 1e15) {
+      return Response.json({ error: "Each debt needs a handle and a valid positive amount." }, { status: 400 });
     }
     // Email-tagged debts must look like an email — the handle IS the address the
     // Google/OTP user will later sign in with, so a malformed one never resolves.

@@ -11,6 +11,7 @@ import {
   type GoogleUser,
 } from "@/lib/google-oauth";
 import { finishProviderLogin, clearOauthCookies, resultPage } from "@/lib/oauth-callback";
+import { signaturesMatch } from "@/lib/session-core";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -51,7 +52,7 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  if (!storedState || state !== storedState) {
+  if (!storedState || !signaturesMatch(state, storedState)) {
     return resultPage({
       ok: false,
       status: 400,

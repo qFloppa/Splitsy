@@ -172,42 +172,15 @@ const realDeps: IdentityDeps = {
 
 // Land a Privy login on the row this person already has, or make one.
 //
-// TWO LOOKUPS, NOT ONE, and the second is the whole point. The id lookup is the
-// right answer when Privy's subject is the id the OAuth callback stored — which is
-// EXPECTED for X and Discord and has never been measured. The handle lookup is the
-// answer when it is not. Trying both costs one extra query on a first login and
-// removes the failure entirely, which is worth far more than the query: the
-// alternative was to measure the ids by hand on Preview and trust the result
-// forever, and a wrong answer there is invisible at the moment it happens.
-//
-// THE FOUND ROW KEEPS ITS OWN KEY. When the handle lookup is what matched, the
-// upsert is re-aimed at that row's existing provider_user_id rather than at
-// Privy's subject — otherwise the "fix" would insert the duplicate it exists to
-// prevent. The row's handle, name and avatar are refreshed either way.
-//
-// The handle lookup's one soft spot, stated rather than guarded: a username
-// released and re-registered by someone else at X or Discord would match the
-// original owner's row. Nothing in Privy's response distinguishes that case, it is
-// testnet, and the alternative — never matching on handle — is the larger failure.
-//
-// AND IT IS THE ONE PLACE handle_claims DOES NOT REACH. That table
-// (schema-handle-claims.sql) fixes re-registration everywhere money is looked up
-// — escrow releases, slot refunds — by making first login the permanent owner of
-// a handle. It cannot help here, because this runs BEFORE there is a row to
-// compare against: the question is whether Privy's subject is a new spelling of
-// an existing person or a different person holding their old handle, and only
-// Privy knows. So the guard downstream is worth nothing on this path — a login
-// that lands on the owner's row IS the owner as far as everything after it is
-// concerned. Closing it is a measurement, not a patch: confirm Privy's subject
-// equals the stored provider_user_id for X and Discord, then delete the fallback.
+// KEYED STRICTLY ON (provider, provider_user_id) — NEVER FALL BACK TO HANDLE.
+// Matching on handle would let whoever re-registers a recycled X or Discord
+// username land directly inside the original owner's account, bypassing
+// handle_claims and inheriting their bills, autopay rules, and escrow releases.
 export async function upsertUserFromPrivy(
   profile: PrivyProfile,
   deps: IdentityDeps = realDeps,
 ): Promise<AppUser> {
-  const existing =
-    (await deps.byProviderUserId(profile.provider, profile.providerUserId)) ??
-    (await deps.byHandle(profile.provider, profile.handle));
-
+  const existing = await deps.byProviderUserId(profile.provider, profile.providerUserId);
   return deps.upsert(existing ? { ...profile, providerUserId: existing.provider_user_id } : profile);
 }
 

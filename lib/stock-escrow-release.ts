@@ -37,9 +37,14 @@ async function signStockRelease(
   to: string,
   deadline: bigint,
 ): Promise<string> {
-  const key = process.env.ESCROW_ATTESTER_PRIVATE_KEY ?? "";
+  // Prefer a dedicated Base stock attester key so a key leak on one rail cannot
+  // affect the other; on testnet fall back to ESCROW_ATTESTER_PRIVATE_KEY.
+  const key =
+    (process.env.STOCK_ESCROW_ATTESTER_PRIVATE_KEY ??
+      (BASE.network === "testnet" ? process.env.ESCROW_ATTESTER_PRIVATE_KEY : "") ??
+      "").trim();
   if (!/^0x[0-9a-fA-F]{64}$/.test(key)) {
-    throw new Error("Missing or malformed ESCROW_ATTESTER_PRIVATE_KEY");
+    throw new Error("Missing or malformed STOCK_ESCROW_ATTESTER_PRIVATE_KEY");
   }
   const account = privateKeyToAccount(key as `0x${string}`);
   return account.signTypedData({

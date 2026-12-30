@@ -2,6 +2,7 @@ import { getStaleOpenDeposits, markDepositReclaimed } from "@/lib/escrow-deposit
 import { getWalletIdsByAddresses } from "@/lib/users-repo";
 import { encodeReclaim } from "@/lib/handle-escrow";
 import { HANDLE_ESCROW_ADDRESS, getEscrowDepositOnchain } from "@/lib/arc-read";
+import { signaturesMatch } from "@/lib/session-core";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -46,7 +47,8 @@ function authorize(request: Request) {
       { status: 500 },
     );
   }
-  if (request.headers.get("authorization") !== `Bearer ${secret}`) {
+  const header = request.headers.get("authorization") ?? "";
+  if (!signaturesMatch(header, `Bearer ${secret}`)) {
     return Response.json({ error: "Unauthorized escrow sweep request." }, { status: 401 });
   }
   return null;

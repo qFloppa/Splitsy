@@ -36,5 +36,9 @@ create index if not exists idx_base_stock_asks_requester
   on base_stock_asks (chain_id, requester_address)
   where status = 'open';
 
+create unique index if not exists idx_base_stock_asks_paid_tx
+  on base_stock_asks (chain_id, paid_tx_hash)
+  where paid_tx_hash is not null;
+
 -- Deny-all to anon and authenticated roles; service role bypasses RLS.
 alter table base_stock_asks enable row level security;

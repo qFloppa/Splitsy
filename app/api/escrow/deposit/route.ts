@@ -199,7 +199,11 @@ async function deposited(txHash: string | null, provider: string, handle: string
   const found = await getDepositedFromTx(txHash);
   if (!found) {
     return Response.json(
-      { error: "The money is in escrow, but its deposit id could not be confirmed.", txHash },
+      {
+        error: "The money is in escrow, but its deposit id could not be confirmed.",
+        txHash,
+        escrowAddress: HANDLE_ESCROW_ADDRESS,
+      },
       { status: 202 },
     );
   }
@@ -220,12 +224,17 @@ async function deposited(txHash: string | null, provider: string, handle: string
   } catch (err) {
     console.error("Escrow deposit landed but its row did not:", depositId, txHash, err);
     return Response.json(
-      { error: "The money is in escrow, but Splitsy could not record who it is for.", depositId, txHash },
+      {
+        error: "The money is in escrow, but Splitsy could not record who it is for.",
+        depositId,
+        txHash,
+        escrowAddress: HANDLE_ESCROW_ADDRESS,
+      },
       { status: 202 },
     );
   }
 
-  return Response.json({ ok: true, depositId, txHash });
+  return Response.json({ ok: true, depositId, txHash, escrowAddress: HANDLE_ESCROW_ADDRESS });
 }
 
 // `mayHaveDeposited` is the whole question. A broadcast tag means the backend
@@ -243,6 +252,7 @@ function failed(err: unknown, mayHaveDeposited: boolean) {
       {
         error: "This deposit may already have gone through — don't send it again. Check your wallet history first.",
         txHash: broadcastTxHash(err),
+        escrowAddress: HANDLE_ESCROW_ADDRESS,
       },
       { status: 202 },
     );

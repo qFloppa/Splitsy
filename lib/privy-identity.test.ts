@@ -189,16 +189,16 @@ test("a matching provider id lands on that row and never asks about the handle",
   assert.equal(calls.upserted[0].providerUserId, "21068173");
 });
 
-// The failure the whole two-lookup shape exists to prevent: Privy's subject does
-// not have to be the id X's own API returned, and if it is not, keying on it
-// creates a second @qFloppa with none of their debts.
-test("a DIFFERENT Privy subject still lands on the existing row, under that row's own key", async () => {
+// Recycled handles must NEVER take over an existing account: a different
+// provider subject holding an old handle gets its own row, and handle_claims
+// then prevents it from claiming the original owner's escrows or slots.
+test("a DIFFERENT Privy subject holding an existing handle does NOT take over that row", async () => {
   const { impl, calls } = deps({ byId: null, byHandle: row({ provider_user_id: "21068173" }) });
-  const user = await upsertUserFromPrivy(privyProfile([twitter("privy-subject-not-x-id", "qfloppa")])!, impl);
+  const user = await upsertUserFromPrivy(privyProfile([twitter("new-owner-subject", "qfloppa")])!, impl);
+  assert.equal(calls.handleLookups, 0);
   assert.equal(calls.upserted.length, 1);
-  assert.equal(calls.upserted[0].providerUserId, "21068173", "must reuse the row's key, not Privy's subject");
-  assert.equal(calls.upserted[0].handle, "qfloppa", "the handle is still refreshed from Privy");
-  assert.equal(user.provider_user_id, "21068173");
+  assert.equal(calls.upserted[0].providerUserId, "new-owner-subject");
+  assert.equal(user.provider_user_id, "new-owner-subject");
 });
 
 test("a Google login lands on the existing EMAIL-keyed row rather than making a sub-keyed one", async () => {

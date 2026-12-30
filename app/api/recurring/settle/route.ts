@@ -7,6 +7,7 @@ import {
 } from "@/lib/recurring-read";
 import { recordRecurringPaidFeedbackSafely } from "@/lib/erc8004";
 import { ARC, forArcNetwork } from "@/lib/arc-chain";
+import { signaturesMatch } from "@/lib/session-core";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -221,8 +222,8 @@ function authorize(request: Request) {
     );
   }
 
-  const authorization = request.headers.get("authorization");
-  if (authorization !== `Bearer ${secret}`) {
+  const authorization = request.headers.get("authorization") ?? "";
+  if (!signaturesMatch(authorization, `Bearer ${secret}`)) {
     return Response.json({ error: "Unauthorized recurring settler request." }, { status: 401 });
   }
 

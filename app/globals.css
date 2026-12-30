@@ -2171,6 +2171,147 @@ a.lp-row:hover {
   }
 }
 
+/* Reading-progress hairline at the foot of the sticky masthead. Zero chrome,
+   GPU-only scaleX transform driven on scroll. */
+.lp-scroll-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: var(--accent);
+  transform-origin: left;
+  transform: scaleX(0);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--dur-3) var(--ease-out);
+}
+
+.lp-masthead[data-stuck="true"] .lp-scroll-progress {
+  opacity: 0.72;
+}
+
+/* Hero dual-network strip (Arc / Base · B20 stocks). */
+.lp-network-strip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.lp-network-sep {
+  color: color-mix(in srgb, var(--pay-poster-fg) 26%, transparent);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+}
+
+/* Stack origin monochrome icon wrapper. */
+.lp-origin-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--pay-poster-dim);
+  transition: color var(--dur-2) var(--ease-out);
+}
+
+a.lp-row:hover .lp-origin-mark,
+a.lp-row:focus-visible .lp-origin-mark {
+  color: var(--accent);
+}
+
+/* Interactive Base tokenized stocks stage inside .lp-plate. */
+.lp-stock-option {
+  position: relative;
+  border: 0;
+  border-bottom: 1px solid var(--pay-poster-rule);
+  background: transparent;
+  cursor: pointer;
+  align-items: center;
+  transition: background-color var(--dur-2) var(--ease-out);
+}
+
+.lp-stock-option:hover,
+.lp-stock-option:focus-visible {
+  background: color-mix(in srgb, var(--pay-poster-fg) 3%, transparent);
+  outline: none;
+}
+
+.lp-stock-option[data-active="true"] {
+  background: color-mix(in srgb, var(--accent) 4.5%, transparent);
+}
+
+.lp-stock-active-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1.5px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.lp-stock-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 9999px;
+  overflow: hidden;
+  border: 1px solid var(--pay-poster-rule);
+  background: var(--background);
+  flex: none;
+}
+
+.lp-stock-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.lp-stock-logo-fallback {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  letter-spacing: 0.04em;
+  color: var(--pay-poster-fg);
+}
+
+.lp-stock-ticker-display {
+  font-family: var(--font-display);
+  font-weight: 300;
+  font-size: clamp(1.35rem, 1rem + 1.1vw, 2rem);
+  letter-spacing: -0.02em;
+  color: var(--accent);
+}
+
+.lp-check-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.05rem;
+  height: 1.05rem;
+  border-radius: 9999px;
+  border: 1px solid var(--pay-poster-rule);
+  color: var(--pay-poster-dim);
+  transition:
+    border-color var(--dur-2) var(--ease-out),
+    color var(--dur-2) var(--ease-out),
+    background-color var(--dur-2) var(--ease-out);
+}
+
+.lp-check-dot[data-done="true"][data-tone="ok"] {
+  border-color: var(--success);
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 10%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lp-scroll-progress {
+    transition: none;
+  }
+}
+
 /* Reduced motion: no pins, no autoplay, no character choreography. Sections
    simply exist; the demo renders labeled static frames instead. */
 @media (prefers-reduced-motion: reduce) {
@@ -5352,12 +5493,10 @@ select.settle-trigger option {
 
 .iou-stock-status-ok {
   color: var(--success);
-  font-weight: 500;
 }
 
 .iou-stock-status-warn {
   color: var(--warning-text);
-  font-weight: 500;
 }
 
 /* Expandable editorial stock picker sheet — opens inline under the rule with
@@ -6595,6 +6734,22 @@ select.settle-trigger option {
 .bill-capture {
   display: flex;
   flex-direction: column;
+}
+
+/* Turnstile inside .bill-capture: prevent flex stretch from warping the widget
+   across the full poster width when Cloudflare surfaces a challenge. */
+.bill-turnstile {
+  align-self: flex-start;
+  width: fit-content;
+  max-width: 100%;
+}
+
+.bill-turnstile > div {
+  margin-top: 0.75rem;
+}
+
+.bill-turnstile > div:empty {
+  margin-top: 0;
 }
 
 .bill-plate {

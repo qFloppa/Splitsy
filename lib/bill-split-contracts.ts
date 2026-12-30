@@ -371,17 +371,30 @@ export async function createBillSplitWallet(walletClient: WalletClient): Promise
   }
 
   if (walletClient.chain?.id !== ARC.chainId) {
-    await walletClient.switchChain({ id: ARC.chainId });
+    await ensureBillSplitWalletOnArc({ walletClient });
   }
 
   return { account: getAddress(account) as `0x${string}`, walletClient };
 }
 
-export async function ensureBillSplitWalletOnArc({ walletClient }: BillSplitWallet) {
-  const chainId = await walletClient.getChainId();
+function isUnrecognizedChainError(err: unknown): boolean {
+  const e = err as { code?: number; cause?: { code?: number; cause?: { code?: number } } } | null;
+  return e?.code === 4902 || e?.cause?.code === 4902 || e?.cause?.cause?.code === 4902;
+}
 
-  if (chainId !== ARC.chainId) {
+export async function ensureBillSplitWalletOnArc({ walletClient }: Pick<BillSplitWallet, "walletClient">) {
+  const chainId = await walletClient.getChainId();
+  if (chainId === ARC.chainId) return;
+
+  try {
     await walletClient.switchChain({ id: ARC.chainId });
+  } catch (err) {
+    if (isUnrecognizedChainError(err)) {
+      await walletClient.addChain({ chain: ARC.chain });
+      await walletClient.switchChain({ id: ARC.chainId });
+    } else {
+      throw err;
+    }
   }
 }
 
@@ -401,6 +414,7 @@ export async function createBillSplit({
   escrowUntilFull?: boolean; // requires a due date — the contract rejects the pair otherwise
 }) {
   ensureRegistryConfigured();
+  await ensureBillSplitWalletOnArc({ walletClient });
 
   const hash = await walletClient.writeContract({
     address: BILL_SPLIT_REGISTRY_ADDRESS,
@@ -448,6 +462,7 @@ async function assertUsdcBalance(account: `0x${string}`, amount: bigint) {
 export async function approveBillRegistry({ walletClient, account, amount }: BillSplitWallet & { amount: bigint }) {
   ensureRegistryConfigured();
   await assertUsdcBalance(account, amount);
+  await ensureBillSplitWalletOnArc({ walletClient });
 
   const hash = await walletClient.writeContract({
     address: ARC_USDC_ADDRESS,
@@ -469,6 +484,7 @@ export async function approveBillRegistry({ walletClient, account, amount }: Bil
 export async function approveHandleEscrow({ walletClient, account, amount }: BillSplitWallet & { amount: bigint }) {
   ensureHandleEscrowConfigured();
   await assertUsdcBalance(account, amount);
+  await ensureBillSplitWalletOnArc({ walletClient });
 
   const hash = await walletClient.writeContract({
     address: ARC_USDC_ADDRESS,
@@ -503,6 +519,7 @@ export async function depositToHandleEscrow({
   amount,
 }: BillSplitWallet & { handleHash: `0x${string}`; amount: bigint }) {
   ensureHandleEscrowConfigured();
+  await ensureBillSplitWalletOnArc({ walletClient });
 
   const hash = await walletClient.writeContract({
     address: HANDLE_ESCROW_ADDRESS,
@@ -535,6 +552,7 @@ export async function transferArcUsdc({
   amount,
 }: BillSplitWallet & { to: `0x${string}`; amount: bigint }) {
   await assertUsdcBalance(account, amount);
+  await ensureBillSplitWalletOnArc({ walletClient });
 
   const hash = await walletClient.writeContract({
     address: ARC_USDC_ADDRESS,
@@ -558,6 +576,7 @@ export async function payBillDebt({
   amount: bigint;
 }) {
   ensureRegistryConfigured();
+  await ensureBillSplitWalletOnArc({ walletClient });
 
   const hash = await walletClient.writeContract({
     address: BILL_SPLIT_REGISTRY_ADDRESS,
@@ -589,6 +608,7 @@ export async function payBillDebtWithMemo({
   });
   const memoId = billPaymentMemoId({ billId, payer: account });
   const memoData = billPaymentMemoData({ billId, payer: account, amount });
+  await ensureBillSplitWalletOnArc({ walletClient });
 
   const hash = await walletClient.writeContract({
     address: ARC_MEMO_ADDRESS,
@@ -626,6 +646,7 @@ export async function payBillDebtFor({
   amount: bigint;
 }) {
   ensureRegistryConfigured();
+  await ensureBillSplitWalletOnArc({ walletClient });
 
   const hash = await walletClient.writeContract({
     address: BILL_SPLIT_REGISTRY_ADDRESS,
@@ -649,6 +670,7 @@ export async function claimBillFunds({
   amount: bigint;
 }) {
   ensureRegistryConfigured();
+  await ensureBillSplitWalletOnArc({ walletClient });
 
   const hash = await walletClient.writeContract({
     address: BILL_SPLIT_REGISTRY_ADDRESS,
@@ -671,6 +693,7 @@ export async function refundBillPayment({
   billId,
 }: BillSplitWallet & { billId: bigint }) {
   ensureRegistryConfigured();
+  await ensureBillSplitWalletOnArc({ walletClient });
 
   const hash = await walletClient.writeContract({
     address: BILL_SPLIT_REGISTRY_ADDRESS,
@@ -701,6 +724,7 @@ export async function settleBills({
   payAmounts: bigint[];
 }) {
   ensureRegistryConfigured();
+  await ensureBillSplitWalletOnArc({ walletClient });
 
   const hash = await walletClient.writeContract({
     address: BILL_SPLIT_REGISTRY_ADDRESS,
@@ -727,6 +751,7 @@ export async function setBillCollectMandate({
   authorized: boolean;
 }) {
   ensureRegistryConfigured();
+  await ensureBillSplitWalletOnArc({ walletClient });
 
   const hash = await walletClient.writeContract({
     address: BILL_SPLIT_REGISTRY_ADDRESS,

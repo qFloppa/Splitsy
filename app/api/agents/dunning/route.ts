@@ -29,6 +29,7 @@ import { decideDunning, type DunningAction } from "@/lib/dunning";
 import { encodeCollectDebt } from "@/lib/registry-calldata";
 import { createSupabaseServerClient } from "@/lib/supabase";
 import { getUsersByWallets } from "@/lib/users-repo";
+import { signaturesMatch } from "@/lib/session-core";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -259,7 +260,8 @@ function authorize(request: Request) {
   if (!secret) {
     return Response.json({ error: "Missing AGENT_SECRET or CRON_SECRET on the server." }, { status: 500 });
   }
-  if (request.headers.get("authorization") !== `Bearer ${secret}`) {
+  const header = request.headers.get("authorization") ?? "";
+  if (!signaturesMatch(header, `Bearer ${secret}`)) {
     return Response.json({ error: "Unauthorized dunning request." }, { status: 401 });
   }
   return null;

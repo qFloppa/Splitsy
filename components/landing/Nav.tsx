@@ -1,32 +1,34 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { Moon, Sun } from "lucide-react";
 
 import { useTheme } from "@/lib/use-theme";
 
+const SECTION_LINKS = [
+  { id: "demo", label: "How it works" },
+  { id: "stocks", label: "Stocks" },
+  { id: "agent", label: "Agents" },
+  { id: "market", label: "Market" },
+] as const;
+
 // The landing's header, in the app's own grammar: .app-nav for where you are,
 // .app-tools for what doesn't change where you are, and .bill-toggle's rule
-// under whichever word is live. The pill rail, the bordered circle and the
-// filled "Launch app" button are all gone — the hero's own .settle-action is
-// the page's call, and a header that shouted it twice was the loudest thing on
-// a page whose subject is a receipt.
-//
-// One thing the app's header never has to solve: this one is sticky over
-// scrolling content. It earns its ground only once there is something behind it
-// (see .lp-masthead[data-stuck]).
+// under whichever word is live. Sticky over scrolling content, earning its
+// ground and a 1px scroll-progress hairline once the hero begins to move.
 export function Nav() {
   const { theme, setTheme } = useTheme();
   const ref = useRef<HTMLElement>(null);
+  const progressRef = useRef<HTMLSpanElement>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
 
   useEffect(() => {
     const header = ref.current;
     if (!header) return;
 
-    // ponytail: a sentinel + IntersectionObserver, not a scroll listener — the
-    // browser does the work off the main thread and there is nothing to throttle.
+    // Sentinel + IntersectionObserver for stuck state — off the main thread.
     const sentinel = document.createElement("div");
     sentinel.setAttribute("aria-hidden", "true");
     sentinel.style.cssText = "position:absolute;top:0;height:1px;width:1px;pointer-events:none";
@@ -40,8 +42,60 @@ export function Nav() {
     );
     io.observe(sentinel);
 
+    // Track which landing section is currently active so the nav underline
+    // glides along as the visitor reads.
+    const targets = SECTION_LINKS.map((s) => document.getElementById(s.id)).filter(
+      (el): el is HTMLElement => el !== null,
+    );
+    const visible = new Map<string, number>();
+    const sectionIo = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            visible.set(entry.target.id, entry.intersectionRatio);
+          } else {
+            visible.delete(entry.target.id);
+          }
+        }
+        if (visible.size === 0) {
+          if (window.scrollY < 260) setActiveId(null);
+          return;
+        }
+        let bestId: string | null = null;
+        let bestRatio = -1;
+        for (const [id, ratio] of visible) {
+          if (ratio > bestRatio) {
+            bestRatio = ratio;
+            bestId = id;
+          }
+        }
+        setActiveId(bestId);
+      },
+      { rootMargin: "-22% 0px -52% 0px", threshold: [0, 0.15, 0.35, 0.6] },
+    );
+    targets.forEach((el) => sectionIo.observe(el));
+
+    // Whisper-quiet 1px reading-progress hairline along the masthead's foot.
+    let rafId = 0;
+    const updateProgress = () => {
+      rafId = 0;
+      const bar = progressRef.current;
+      if (!bar) return;
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      const pct = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+      bar.style.transform = `scaleX(${pct})`;
+    };
+    const onScroll = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(updateProgress);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    updateProgress();
+
     return () => {
       io.disconnect();
+      sectionIo.disconnect();
+      window.removeEventListener("scroll", onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
       sentinel.remove();
     };
   }, []);
@@ -60,15 +114,16 @@ export function Nav() {
               header, where a bare fragment points at a section that isn't on the
               page and the link does nothing. */}
           <div className="bill-views app-nav">
-            <Link className="iou-provider bill-toggle" href="/#demo">
-              How it works
-            </Link>
-            <Link className="iou-provider bill-toggle" href="/#agent">
-              Agents
-            </Link>
-            <Link className="iou-provider bill-toggle" href="/#market">
-              Market
-            </Link>
+            {SECTION_LINKS.map((item) => (
+              <Link
+                aria-current={activeId === item.id ? "location" : undefined}
+                className="iou-provider bill-toggle"
+                href={`/#${item.id}`}
+                key={item.id}
+              >
+                {item.label}
+              </Link>
+            ))}
           </div>
           <div className="app-tools">
             <Link className="iou-provider bill-toggle" href="/safety">
@@ -94,6 +149,7 @@ export function Nav() {
           </div>
         </nav>
       </div>
+      <span aria-hidden="true" className="lp-scroll-progress" ref={progressRef} />
     </header>
   );
 }

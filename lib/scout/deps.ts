@@ -6,16 +6,6 @@ import { sumSpentTodayUsd, recordPayment } from "../x402/payments-repo.ts";
 
 export const DAILY_CAP_USD = Number(process.env.SCOUT_DAILY_CAP_USDC ?? "1");
 
-// What the most recent pay() attempt settled for, module-level because it has to
-// survive the throw.
-//
-// It must be filled by the SDK's response hook rather than read from `pay()`'s
-// return value: pay() throws BEFORE returning, so anything assigned after the
-// await never runs. The hook fires on the failure path too, and carries the
-// PAYMENT-RESPONSE header — the facilitator's own record of the charge — where
-// pay()'s thrown error carries only the upstream's message and no amount at all.
-let lastSettled: { amountUsd: number; tx: string | null } | null = null;
-
 // Binds Scout's decision loop to the real world: its Gateway wallet pays
 // Splitsy's own paywalled endpoints over HTTP, and the ledger records the spend.
 //
@@ -26,10 +16,10 @@ export function buildScoutDeps(baseUrl: string): ScanDeps & { address: `0x${stri
   const gateway = getScoutGateway();
   const { address } = getScout();
 
-  // Registered once per client. `settleResponse` is present only if the
-  // facilitator settled, which is what makes this a record of a charge rather
-  // than a guess — it is read straight from the PAYMENT-RESPONSE header. A hook
-  // must not throw: it runs inside pay()'s own body.
+  // Scoped per-request rather than module-level so concurrent scans in the same
+  // serverless instance cannot overwrite each other's settled-on-error amount.
+  let lastSettled: { amountUsd: number; tx: string | null } | null = null;
+
   gateway.onPaymentResponse(async (context) => {
     const transaction = context.settleResponse?.transaction;
     if (!transaction) return;

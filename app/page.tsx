@@ -1,12 +1,13 @@
 import type { Metadata } from "next";
 import LandingPage from "@/components/landing/LandingPage";
 import { ARC_LABEL, forArcNetwork } from "@/lib/arc-chain";
+import { BASE_LABEL } from "@/lib/base-chain";
 
 export const metadata: Metadata = {
-  title: `Splitsy · split any receipt with anyone, settled on ${ARC_LABEL}`,
+  title: `Splitsy · split receipts on ${ARC_LABEL}, send tokenized stocks on ${BASE_LABEL}`,
   description: forArcNetwork(
-    "Scan a receipt, tag friends by X, Discord, email, or wallet address, and settle the split in USDC on Arc. One click, real USDC, nothing to install.",
-    "Scan a receipt, tag friends by X, Discord, email, or wallet address, and settle the split in USDC on Arc Testnet. One click. No real funds, just a testnet demo.",
+    "Scan a receipt, tag friends by X, Discord, email, or wallet address, settle in USDC on Arc, or send and ask for Coinbase B20 tokenized stocks on Base. One click, nothing to install.",
+    "Scan a receipt, tag friends by X, Discord, email, or wallet address, settle in test USDC on Arc Testnet, or transfer B20 tokenized stocks on Base Sepolia. Testnet demo — no real funds.",
   ),
   alternates: { canonical: "/" },
 };

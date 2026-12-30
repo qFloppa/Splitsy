@@ -212,6 +212,21 @@ export async function depositToGateway(params: {
       transport: http(sourceChain.RPC),
     });
 
+    const currentChainId = await params.walletClient.getChainId();
+    if (currentChainId !== sourceChain.ViemChain.id) {
+      try {
+        await params.walletClient.switchChain({ id: sourceChain.ViemChain.id });
+      } catch (err) {
+        const e = err as { code?: number; cause?: { code?: number; cause?: { code?: number } } } | null;
+        if (e?.code === 4902 || e?.cause?.code === 4902 || e?.cause?.cause?.code === 4902) {
+          await params.walletClient.addChain({ chain: sourceChain.ViemChain });
+          await params.walletClient.switchChain({ id: sourceChain.ViemChain.id });
+        } else {
+          throw err;
+        }
+      }
+    }
+
     // Step 1: Approve GatewayWallet to spend USDC
     const approveHash = await params.walletClient.writeContract({
       address: sourceChain.USDCAddress as Hex,

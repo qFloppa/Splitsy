@@ -1,6 +1,7 @@
-import { getAddress, isAddress, parseEventLogs } from "viem";
+import { parseEventLogs } from "viem";
 import { getBasePublicClient } from "@/lib/base-stocks";
-import { BASE_STOCK_ESCROW_ADDRESS, STOCK_HANDLE_ESCROW_ABI } from "@/lib/stock-escrow";
+import { callerIp, checkResolveIpLimit } from "@/lib/rate-limit";
+import { BASE_STOCK_ESCROW_ADDRESS, isStockEscrowConfigured, STOCK_HANDLE_ESCROW_ABI } from "@/lib/stock-escrow";
 import { markStockDepositReclaimed } from "@/lib/stock-escrow-repo";
 
 export const runtime = "nodejs";
@@ -12,16 +13,27 @@ export const dynamic = "force-dynamic";
  * so the reclaim button disappears immediately from the sender's ledger.
  */
 export async function POST(request: Request) {
+  if (!isStockEscrowConfigured()) {
+    return Response.json({ error: "Base stock escrow is not configured." }, { status: 503 });
+  }
+  if (!(await checkResolveIpLimit(callerIp(request)))) {
+    return Response.json({ error: "Too many requests — wait a moment." }, { status: 429 });
+  }
+
   const body = (await request.json().catch(() => null)) as {
     escrowAddress?: unknown;
     depositId?: unknown;
     txHash?: unknown;
   } | null;
 
-  const escrowAddr =
-    typeof body?.escrowAddress === "string" && isAddress(body.escrowAddress.trim())
-      ? getAddress(body.escrowAddress.trim())
-      : BASE_STOCK_ESCROW_ADDRESS;
+  if (
+    typeof body?.escrowAddress === "string" &&
+    body.escrowAddress.trim() !== "" &&
+    body.escrowAddress.trim().toLowerCase() !== BASE_STOCK_ESCROW_ADDRESS.toLowerCase()
+  ) {
+    return Response.json({ error: "That isn't this deployment's Base stock escrow." }, { status: 400 });
+  }
+  const escrowAddr = BASE_STOCK_ESCROW_ADDRESS;
   const depositIdStr = typeof body?.depositId === "string" ? body.depositId.trim() : "";
   const txHash = typeof body?.txHash === "string" ? body.txHash.trim() : "";
 

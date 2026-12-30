@@ -18,7 +18,7 @@ export function SectionAgent() {
       <div className="lp-measure">
         <div className="bill-poster-head">
           <span className="settle-label" data-reveal="item">
-            <span className="lp-step">02</span> Agents that buy
+            <span className="lp-step">03</span> Agents that buy
           </span>
           {/* ponytail: the price is imported, never restated — same discipline as
               SectionMarket and demo/agent-script.ts, so this page cannot

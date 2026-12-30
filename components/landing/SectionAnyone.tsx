@@ -24,18 +24,18 @@ export function SectionAnyone() {
       <div className="lp-measure">
         <div className="bill-poster-head">
           <span className="settle-label" data-reveal="item">
-            <span className="lp-step">06</span> Identity
+            <span className="lp-step">07</span> Identity
           </span>
           <span className="bill-poster-fact" data-reveal="item">
-            escrowed on Arc until they claim it
+            escrowed on Arc (USDC) or Base (stocks) until claimed
           </span>
         </div>
         <h2 className="lp-display-lg mt-4 max-w-4xl" data-reveal="lead" id="anyone-heading">
           No wallet? <span className="lp-headline-accent">No problem.</span>
         </h2>
         <p className="lp-lede mt-5 max-w-2xl" data-reveal="lead">
-          Tag people where they already are. Splitsy holds their share until they claim it with a handle,
-          an inbox, or an address.
+          Tag people where they already are. Splitsy holds their USDC on Arc — or their tokenized shares on
+          Base — until they sign in with a handle, an inbox, or a wallet.
         </p>
 
         <ul className="lp-rows bill-poster-body list-none p-0">

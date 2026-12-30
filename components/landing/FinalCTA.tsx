@@ -4,14 +4,11 @@ import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 
 import { ARC_LABEL, MONEY_NOTE } from "@/lib/arc-chain";
+import { BASE_LABEL } from "@/lib/base-chain";
 
 import { MagneticButton } from "./MagneticButton";
 import { useReveal } from "./useReveal";
 
-// The close. It was a bordered, frosted, centred panel with a filled pill in it —
-// the single most card-shaped thing on the page, at the end of a page that had
-// stopped drawing cards. Now it is the last section of the poster: a rule, a line
-// of display type, and the same borderless control the hero opened with.
 export function FinalCTA() {
   const ref = useReveal<HTMLElement>("top 82%");
 
@@ -21,6 +18,10 @@ export function FinalCTA() {
         <h2 className="lp-display max-w-4xl" data-reveal="lead" id="cta-heading">
           Stop chasing <span className="lp-headline-accent">IOUs.</span>
         </h2>
+        <p className="lp-lede mt-6 max-w-xl" data-reveal="lead">
+          Split a dinner in USDC on Arc, or send fractional shares on Base to any handle — one poster,
+          nothing to install.
+        </p>
         <div className="bill-poster-foot">
           <MagneticButton>
             <Link className="settle-action lp-call" data-reveal="item" href="/app">
@@ -29,7 +30,7 @@ export function FinalCTA() {
             </Link>
           </MagneticButton>
           <span className="settle-label" data-reveal="item">
-            {ARC_LABEL} · {MONEY_NOTE} · nothing to install
+            {ARC_LABEL} · {BASE_LABEL} · {MONEY_NOTE} · nothing to install
           </span>
         </div>
       </div>

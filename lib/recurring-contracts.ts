@@ -232,21 +232,34 @@ export async function createRecurringWallet(walletClient: WalletClient) {
   }
 
   if (walletClient.chain?.id !== ARC.chainId) {
-    await walletClient.switchChain({ id: ARC.chainId });
+    await ensureRecurringWalletOnArc({ walletClient });
   }
 
   return { account: getAddress(account) as `0x${string}`, walletClient };
+}
+
+function isUnrecognizedChainError(err: unknown): boolean {
+  const e = err as { code?: number; cause?: { code?: number; cause?: { code?: number } } } | null;
+  return e?.code === 4902 || e?.cause?.code === 4902 || e?.cause?.cause?.code === 4902;
 }
 
 // Recurring writes pin `chain: ARC.chain`, which makes viem throw if the wallet
 // is connected to another network. Switch to the configured Arc first so
 // creating a tab, approving, revoking, or claiming works regardless of the
 // active chain.
-export async function ensureRecurringWalletOnArc({ walletClient }: RecurringWallet) {
+export async function ensureRecurringWalletOnArc({ walletClient }: Pick<RecurringWallet, "walletClient">) {
   const chainId = await walletClient.getChainId();
+  if (chainId === ARC.chainId) return;
 
-  if (chainId !== ARC.chainId) {
+  try {
     await walletClient.switchChain({ id: ARC.chainId });
+  } catch (err) {
+    if (isUnrecognizedChainError(err)) {
+      await walletClient.addChain({ chain: ARC.chain });
+      await walletClient.switchChain({ id: ARC.chainId });
+    } else {
+      throw err;
+    }
   }
 }
 
@@ -265,6 +278,8 @@ export async function createRecurringTab({
   members: `0x${string}`[];
   fixedShares: bigint[];
 }) {
+  await ensureRecurringWalletOnArc({ walletClient });
+
   const hash = await walletClient.writeContract({
     address: RECURRING_TAB_FACTORY_ADDRESS,
     abi: recurringTabFactoryAbi,
@@ -292,6 +307,8 @@ export async function approveUsdc({
   spender: `0x${string}`;
   amount: bigint;
 }) {
+  await ensureRecurringWalletOnArc({ walletClient });
+
   const hash = await walletClient.writeContract({
     address: ARC_USDC_ADDRESS,
     abi: usdcAbi,
@@ -323,6 +340,8 @@ export async function settleRecurringTab({
 }: RecurringWallet & {
   tabAddress: `0x${string}`;
 }) {
+  await ensureRecurringWalletOnArc({ walletClient });
+
   const hash = await walletClient.writeContract({
     address: tabAddress,
     abi: recurringTabAbi,
@@ -341,6 +360,8 @@ export async function claimRecurringFunds({
 }: RecurringWallet & {
   tabAddress: `0x${string}`;
 }) {
+  await ensureRecurringWalletOnArc({ walletClient });
+
   const hash = await walletClient.writeContract({
     address: tabAddress,
     abi: recurringTabAbi,

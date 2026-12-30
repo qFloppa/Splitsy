@@ -41,9 +41,9 @@ ships in the same commit:
 ```sql
 -- verify the schema landed, in the mainnet project
 select (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
-         where n.nspname = 'public' and c.relkind = 'r')                    as tables,      -- 18
+         where n.nspname = 'public' and c.relkind = 'r')                    as tables,      -- 21
        (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
-         where n.nspname = 'public' and c.relkind = 'r' and c.relrowsecurity) as rls_on,    -- 18
+         where n.nspname = 'public' and c.relkind = 'r' and c.relrowsecurity) as rls_on,    -- 21
        (select count(*) from pg_policy p join pg_class pc on pc.oid = p.polrelid
           join pg_namespace pn on pn.oid = pc.relnamespace
          where pn.nspname = 'public')                                       as policies,    -- 0
@@ -53,7 +53,7 @@ select (select count(*) from pg_class c join pg_namespace n on n.oid = c.relname
                where table_name = 'users' and column_name = 'sessions_valid_from') as revocation_col;
 ```
 
-Expected: `18, 18, 0, true, true, true`.
+Expected: `21, 21, 0, true, true, true`.
 
 **`rls_on` = `tables` and `policies` = `0` are not decoration.** Every table is
 RLS-enabled with no policies, which denies `anon` and `authenticated` outright;

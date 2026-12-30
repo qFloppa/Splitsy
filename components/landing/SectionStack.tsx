@@ -1,15 +1,27 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { ArrowUpRight } from "lucide-react";
 
 import { PRICES } from "@/lib/x402/pricing";
 import { ARC, ARC_LABEL, forArcNetwork } from "@/lib/arc-chain";
+import { BASE, BASE_LABEL } from "@/lib/base-chain";
 
+import {
+  ArcIcon,
+  BaseIcon,
+  CircleIcon,
+  CoinbaseIcon,
+  ErcIcon,
+  PrivyIcon,
+} from "./ProviderIcons";
 import { useReveal } from "./useReveal";
+
+type Origin = "Arc" | "Base" | "Coinbase" | "Circle" | "Privy" | "ERC standard";
 
 type Tech = {
   key: string;
-  origin: "Arc" | "Circle" | "Privy" | "ERC standard";
+  origin: Origin;
   name: string;
   description: string;
   proof: string;
@@ -17,21 +29,50 @@ type Tech = {
   linkLabel: string;
 };
 
-/** `0x0077…19B9`, for the proof column. Four lines of site-contracts, not worth the server-only import. */
+const ORIGIN_ICON: Record<Origin, ReactNode> = {
+  Arc: <ArcIcon size={13} />,
+  Base: <BaseIcon size={13} />,
+  Coinbase: <CoinbaseIcon size={13} />,
+  Circle: <CircleIcon size={13} />,
+  Privy: <PrivyIcon size={13} />,
+  "ERC standard": <ErcIcon size={13} />,
+};
+
+/** `0x0077…19B9`, for the proof column. */
 const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
 
-// Every claim below is checked against the code and the official docs — this
-// section is the "receipts" for the infrastructure, so keep it that way.
+// Every claim below is checked against the code and official docs — this
+// section is the "receipts" for the infrastructure, so keep it accurate.
 const STACK: Tech[] = [
   {
     key: "arc",
     origin: "Arc",
-    name: "Arc — the settlement chain",
+    name: "Arc — USDC settlement chain",
     description:
-      `The EVM Layer 1 purpose-built for stablecoin finance. Splitsy's bill registry and recurring tabs are Solidity contracts on ${ARC_LABEL}, and every payment settles with deterministic sub-second finality — one confirmation, no reorgs.`,
+      `The EVM Layer 1 purpose-built for stablecoin finance. Splitsy's bill registry, handle escrow, and recurring tabs are Solidity contracts on ${ARC_LABEL}, and every payment settles with deterministic sub-second finality — one confirmation, no reorgs.`,
     proof: `chainId ${ARC.chainId} · finality < 1s · Malachite BFT`,
     href: "https://docs.arc.io/arc-chain",
     linkLabel: "docs.arc.io",
+  },
+  {
+    key: "base",
+    origin: "Base",
+    name: "Base — tokenized stock settlement",
+    description:
+      `Peer-to-peer tokenized stock transfers, asks, and StockHandleEscrow run on ${BASE_LABEL}. Balances are batch-read via multicall3, and every transfer is simulated onchain before you sign.`,
+    proof: `chainId ${BASE.chainId} · StockHandleEscrow · multicall3`,
+    href: "https://docs.base.org",
+    linkLabel: "docs.base.org",
+  },
+  {
+    key: "coinbase-b20",
+    origin: "Coinbase",
+    name: "B20 / ERC-8056 tokenized stocks",
+    description:
+      "Verified equities and ETFs indexed strictly by checksummed contract address from Coinbase's Tokenized Stocks API. Non-rebasing raw ERC-20 units convert via onchain uiMultiplier (1e18 WAD) in exact BigInt math, with issuer compliance enforced onchain.",
+    proof: "ERC-8056 · balanceOfUI + uiMultiplier · simulateContract",
+    href: "https://docs.base.org/specifications/b20/tokenized-stocks",
+    linkLabel: "docs.base.org",
   },
   {
     key: "usdc-gas",
@@ -48,7 +89,7 @@ const STACK: Tech[] = [
     origin: "Circle",
     name: "x402 machine payments",
     description:
-      "Splitsy's own /api/ocr, /api/fx and /api/agents/review answer HTTP 402 with the terms of the call. A buying agent signs an offchain EIP-3009 authorization instead of sending a transaction, so it pays for the API in USDC and spends no gas doing it.",
+      "Splitsy's own /api/ocr, /api/fx, /api/agents/review, and four open endpoints answer HTTP 402 with the terms of the call. A buying agent signs an offchain EIP-3009 authorization instead of sending a transaction, paying in USDC with zero gas.",
     proof: `402 → payment-signature → 200 · ${PRICES["/api/ocr"]} per scan`,
     href: "https://developers.circle.com/gateway/nanopayments/concepts/x402",
     linkLabel: "developers.circle.com",
@@ -78,7 +119,7 @@ const STACK: Tech[] = [
     origin: "Privy",
     name: "Embedded wallets",
     description:
-      "Sign in with X, Discord, Google, or email and Splitsy mints you a wallet on Arc — no seed phrase, no extension, nothing to install. You own it: every payment is confirmed in Privy's own prompt, which names the figure decoded out of the bytes you are signing, and you can take the private key out whenever you want.",
+      "Sign in with X, Discord, Google, or email and Splitsy mints you an EOA that works across Arc and Base — no seed phrase, no extension, nothing to install. Every payment is confirmed in Privy's own prompt, and you can export the key whenever you want.",
     proof: "EOA · amount decoded from calldata · exportable key",
     href: "https://docs.privy.io/wallets/overview",
     linkLabel: "docs.privy.io",
@@ -135,13 +176,6 @@ const STACK: Tech[] = [
   },
 ];
 
-// The credibility section: the demo above runs on real rails, and each row names
-// one of them, shows its on-chain/config receipt, and links to the docs.
-//
-// It was eleven glass cards on a three-column grid that lifted on hover, with a
-// bordered icon circle apiece — the densest patch of chrome left on the page, and
-// a grid of equal boxes says nothing about a stack. Now it is what it is: a ruled
-// list, one row per rail, grouped by who provides it.
 export function SectionStack() {
   const ref = useReveal<HTMLElement>("top 78%");
 
@@ -150,30 +184,33 @@ export function SectionStack() {
       <div className="lp-measure">
         <div className="bill-poster-head">
           <span className="settle-label" data-reveal="item">
-            <span className="lp-step">09</span> The stack
+            <span className="lp-step">10</span> The stack
           </span>
           <span className="bill-poster-fact" data-reveal="item">
             <b>{STACK.length}</b> rails · every row links to its docs
           </span>
         </div>
         <h2 className="lp-display-lg mt-4 max-w-4xl" data-reveal="lead" id="stack-heading">
-          No mock rails. <span className="lp-headline-accent">Settled on Arc.</span>
+          No mock rails. <span className="lp-headline-accent">Settled on Arc &amp; Base.</span>
         </h2>
         <p className="lp-lede mt-5 max-w-2xl" data-reveal="lead">
-          Nothing under the demo is a stub — Privy&apos;s wallets and Circle&apos;s transfer
-          infrastructure composed with Arc&apos;s stablecoin-native chain and open Ethereum standards.
+          Nothing under the demo is a stub — Privy&apos;s wallets, Circle&apos;s transfer infrastructure,
+          and Coinbase&apos;s B20 tokenized stocks composed across Arc, Base, and open Ethereum standards.
         </p>
 
         <ul className="lp-rows bill-poster-body list-none p-0">
           {STACK.map((tech) => (
             <li data-reveal="item" key={tech.key}>
               <a
-                className="lp-row grid-cols-1 lg:grid-cols-[minmax(0,7rem)_minmax(0,1fr)_minmax(0,18rem)]"
+                className="lp-row grid-cols-1 lg:grid-cols-[minmax(0,9rem)_minmax(0,1fr)_minmax(0,18rem)]"
                 href={tech.href}
                 rel="noopener noreferrer"
                 target="_blank"
               >
-                <span className="settle-label">{tech.origin}</span>
+                <span className="settle-label inline-flex items-center gap-2">
+                  <span className="lp-origin-mark">{ORIGIN_ICON[tech.origin]}</span>
+                  {tech.origin}
+                </span>
                 <span className="min-w-0">
                   <span className="block text-[1.05rem] text-[var(--pay-poster-fg)]">{tech.name}</span>
                   <span className="lp-row-body mt-1 block">{tech.description}</span>

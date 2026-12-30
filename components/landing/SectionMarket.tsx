@@ -75,7 +75,7 @@ export function SectionMarket() {
       <div className="lp-measure">
         <div className="bill-poster-head">
           <span className="settle-label" data-reveal="item">
-            <span className="lp-step">04</span> The market
+            <span className="lp-step">05</span> The market
           </span>
           <span className="bill-poster-fact" data-reveal="item">
             no account · no API key · no gas

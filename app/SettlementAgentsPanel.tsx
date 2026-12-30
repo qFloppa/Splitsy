@@ -42,7 +42,7 @@ import { ChevronDown } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useAccount, useSignMessage } from "wagmi";
 import { createPublicClient, http } from "viem";
-import { ARC, USDC_LABEL, forArcNetwork } from "@/lib/arc-chain";
+import { ARC, ARC_LABEL, USDC_LABEL, forArcNetwork } from "@/lib/arc-chain";
 import { ARC_EXPLORER } from "@/lib/arc-explorer";
 import { arcWalletClient } from "@/lib/wagmi";
 import { assertReceiptSuccess } from "@/lib/bill-split-contracts";
@@ -1372,10 +1372,13 @@ export default function SettlementAgentsPanel({ onState }: { onState?: (state: A
           {/* One line each, and only when there is something to say: what an
               armed option actually does, or what a switched-off check stops
               stopping. Off and available, a control explains nothing. */}
-          <p className="bill-options-hint">
+          <p
+            className="bill-options-hint"
+            data-tone={grant.enabled && grant.trustedCreators.length === 0 ? "warn" : undefined}
+          >
             {grant.trustedCreators.length === 0
-              ? `Any creator can trigger autopay, within the ceilings above — up to ${MAX_TRUSTED_CREATORS} addresses once you start naming them.`
-              : `${grant.trustedCreators.length} address${grant.trustedCreators.length === 1 ? "" : "es"} — no one else can trigger autopay.`}
+              ? `Open creator list: any wallet on ${ARC_LABEL} can bill your agent up to your daily cap. Add up to ${MAX_TRUSTED_CREATORS} trusted creator addresses above to lock autopay to people you know.`
+              : `${grant.trustedCreators.length} trusted address${grant.trustedCreators.length === 1 ? "" : "es"} — no one else can trigger autopay.`}
           </p>
 
           {/* Said rather than implied, and said every time. The ceilings above

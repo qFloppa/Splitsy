@@ -522,6 +522,95 @@ create index if not exists idx_iou_journal_bill on iou_journal (registry_address
 create index if not exists idx_iou_journal_deposit on iou_journal (escrow_address, escrow_deposit_id) where escrow_deposit_id is not null;
 
 -- ─────────────────────────────────────────────────────────────────────────────
+-- 8b. Base B20 tokenized stocks (asks, handle escrow index, transfer journal)
+-- ─────────────────────────────────────────────────────────────────────────────
+
+create table if not exists base_stock_asks (
+  id                   uuid primary key default gen_random_uuid(),
+  chain_id             integer not null,
+  requester_address    text not null,
+  requester_provider   text,
+  requester_handle     text,
+  requester_avatar_url text,
+  target_provider      text not null,
+  target_handle        text not null,
+  target_address       text,
+  token_address        text not null,
+  token_symbol         text not null,
+  ui_shares            text not null,
+  note                 text not null default '',
+  status               text not null default 'open' check (status in ('open', 'paid', 'cancelled')),
+  paid_tx_hash         text,
+  created_at           timestamptz not null default now(),
+  paid_at              timestamptz
+);
+
+create index if not exists idx_base_stock_asks_target_handle
+  on base_stock_asks (chain_id, target_provider, target_handle)
+  where status = 'open';
+
+create index if not exists idx_base_stock_asks_target_address
+  on base_stock_asks (chain_id, target_address)
+  where status = 'open' and target_address is not null;
+
+create index if not exists idx_base_stock_asks_requester
+  on base_stock_asks (chain_id, requester_address)
+  where status = 'open';
+
+create unique index if not exists idx_base_stock_asks_paid_tx
+  on base_stock_asks (chain_id, paid_tx_hash)
+  where paid_tx_hash is not null;
+
+create table if not exists base_stock_escrow_deposits (
+  escrow_address    text not null,
+  deposit_id        text not null,
+  chain_id          integer not null,
+  token_address     text not null,
+  token_symbol      text not null,
+  provider          text not null,
+  handle            text not null,
+  depositor_address text not null,
+  raw_amount        text not null,
+  ui_shares         text not null,
+  status            text not null default 'open' check (status in ('open','released','reclaimed')),
+  tx_hash           text,
+  release_tx_hash   text,
+  created_at        timestamptz not null default now(),
+  released_at       timestamptz,
+  primary key (escrow_address, deposit_id)
+);
+
+create index if not exists idx_base_stock_escrow_open
+  on base_stock_escrow_deposits (chain_id, provider, handle)
+  where status = 'open';
+
+create index if not exists idx_base_stock_escrow_depositor
+  on base_stock_escrow_deposits (chain_id, depositor_address)
+  where status = 'open';
+
+create table if not exists base_stock_transfers (
+  tx_hash           text not null,
+  chain_id          integer not null,
+  token_address     text not null,
+  token_symbol      text not null,
+  from_address      text not null,
+  to_address        text not null,
+  raw_amount        text not null,
+  ui_shares         text not null,
+  sender_provider   text,
+  sender_handle     text,
+  sender_avatar_url text,
+  created_at        timestamptz not null default now(),
+  primary key (chain_id, tx_hash)
+);
+
+create index if not exists idx_base_stock_transfers_from
+  on base_stock_transfers (chain_id, from_address, created_at desc);
+
+create index if not exists idx_base_stock_transfers_to
+  on base_stock_transfers (chain_id, to_address, created_at desc);
+
+-- ─────────────────────────────────────────────────────────────────────────────
 -- 9. Row level security — LAST, so it applies to everything above
 -- ─────────────────────────────────────────────────────────────────────────────
 --
@@ -533,24 +622,27 @@ create index if not exists idx_iou_journal_deposit on iou_journal (escrow_addres
 -- on a table someone adds later without thinking about it, and silently pass
 -- either way. This list is the assertion.
 
-alter table users                  enable row level security;
-alter table handle_claims          enable row level security;
-alter table bills                  enable row level security;
-alter table bill_debts             enable row level security;
-alter table email_otps             enable row level security;
-alter table rate_limits            enable row level security;
-alter table pending_wallets        enable row level security;
-alter table privy_wallets          enable row level security;
-alter table circle_webhook_events  enable row level security;
-alter table onchain_bill_preimages enable row level security;
-alter table escrow_deposits        enable row level security;
-alter table reputation_agents      enable row level security;
-alter table reputation_feedback    enable row level security;
-alter table x402_payments          enable row level security;
-alter table autopay_grants         enable row level security;
-alter table autopay_log            enable row level security;
-alter table dunning_log            enable row level security;
-alter table iou_journal            enable row level security;
+alter table users                      enable row level security;
+alter table handle_claims              enable row level security;
+alter table bills                      enable row level security;
+alter table bill_debts                 enable row level security;
+alter table email_otps                 enable row level security;
+alter table rate_limits                enable row level security;
+alter table pending_wallets            enable row level security;
+alter table privy_wallets              enable row level security;
+alter table circle_webhook_events      enable row level security;
+alter table onchain_bill_preimages     enable row level security;
+alter table escrow_deposits            enable row level security;
+alter table reputation_agents          enable row level security;
+alter table reputation_feedback        enable row level security;
+alter table x402_payments              enable row level security;
+alter table autopay_grants             enable row level security;
+alter table autopay_log                enable row level security;
+alter table dunning_log                enable row level security;
+alter table iou_journal                enable row level security;
+alter table base_stock_asks            enable row level security;
+alter table base_stock_escrow_deposits enable row level security;
+alter table base_stock_transfers       enable row level security;
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- 10. Verify. Run this after the file and read the three numbers.
@@ -565,7 +657,7 @@ alter table iou_journal            enable row level security;
 --     from pg_class c join pg_namespace n on n.oid = c.relnamespace
 --    where n.nspname = 'public' and c.relkind = 'r';
 --
--- Expected: tables 18, rls_on 18, policies 0.
+-- Expected: tables 21, rls_on 21, policies 0.
 --
 --   select to_regproc('public.bump_rate_limit(text,int)')        is not null as bump_fn,
 --          to_regproc('public.peek_rate_limit(text)')            is not null as peek_fn,

@@ -9,6 +9,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Nav } from "./Nav";
 import { Hero } from "./Hero";
 import { DemoSection } from "./DemoSection";
+import { SectionStocks } from "./SectionStocks";
 import { SectionAgent } from "./SectionAgent";
 import { SectionAutopay } from "./SectionAutopay";
 import { SectionMarket } from "./SectionMarket";
@@ -54,6 +55,7 @@ export default function LandingPage() {
         <main id="main">
           <Hero />
           <DemoSection />
+          <SectionStocks />
           <SectionAgent />
           <SectionAutopay />
           <SectionMarket />

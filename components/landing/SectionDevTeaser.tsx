@@ -24,7 +24,7 @@ export function SectionDevTeaser() {
       <div className="lp-measure">
         <div className="bill-poster-head">
           <span className="settle-label" data-reveal="item">
-            <span className="lp-step">05</span> Open to any agent
+            <span className="lp-step">06</span> Open to any agent
           </span>
           <div className="bill-poster-marks" data-reveal="item">
             {/* The handshake, as four caps words on a baseline — the same rail the
