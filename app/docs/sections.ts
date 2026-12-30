@@ -42,6 +42,9 @@ const OUTLINE: { part: string; sections: DocSection[] }[] = [
       // the tab the app opens on: one sentence, one debt. A reader who arrives
       // wanting to know what the app does meets the simplest thing first.
       { id: "ious", title: "IOUs" },
+      // Lives right beside IOUs because Base B20 tokenized stock transfers and
+      // stock asks live inside the same IOU poster, right next to USDC.
+      { id: "tokenized-stocks", title: "Tokenized stocks on Base" },
       { id: "bill-splits", title: "Bill splits" },
       // Beside bill-splits rather than seven sections downstream: a recurring tab
       // is the scheduled counterpart to a one-time bill, and a reader who has just

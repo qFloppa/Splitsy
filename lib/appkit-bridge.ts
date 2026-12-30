@@ -29,27 +29,10 @@ import {
   type PaymasterBridgeStep,
 } from "@/lib/paymaster-bridge";
 import { ARC, forArcNetwork } from "./arc-chain.ts";
+import { bridgeSourceChains, type BridgeSourceChain } from "./bridge-chains.ts";
 
-export { getNativeBalance, LOW_NATIVE_THRESHOLD };
+export { bridgeSourceChains, getNativeBalance, LOW_NATIVE_THRESHOLD, type BridgeSourceChain };
 
-// These ids are app-kit's own `Blockchain` enum values, not ours: they are
-// handed to resolveChainIdentifier() and to kit.bridge() verbatim. Both
-// networks' ids are in the union, but only one network's are ever offered —
-// bridgeSourceChains below picks the set, so a mainnet build can never present
-// a Sepolia the user cannot bridge from.
-export type BridgeSourceChain =
-  | "Arbitrum_Sepolia"
-  | "Avalanche_Fuji"
-  | "Base_Sepolia"
-  | "Ethereum_Sepolia"
-  | "Optimism_Sepolia"
-  | "Polygon_Amoy_Testnet"
-  | "Arbitrum"
-  | "Avalanche"
-  | "Base"
-  | "Ethereum"
-  | "Optimism"
-  | "Polygon";
 type BrowserAdapter = Awaited<ReturnType<typeof createViemAdapterFromProvider>>;
 
 // Arc itself, in the two spellings this SDK wants: the enum id for kit.bridge
@@ -61,25 +44,6 @@ type BrowserAdapter = Awaited<ReturnType<typeof createViemAdapterFromProvider>>;
 // testnet branch as a type error.
 const ARC_BLOCKCHAIN = forArcNetwork<"Arc" | "Arc_Testnet">("Arc", "Arc_Testnet");
 const ARC_CHAIN_DEF = forArcNetwork<AppKitChainDef>(Arc, ArcTestnet);
-
-export const bridgeSourceChains: Array<{ id: BridgeSourceChain; label: string }> = forArcNetwork(
-  [
-    { id: "Base", label: "Base" },
-    { id: "Ethereum", label: "Ethereum" },
-    { id: "Arbitrum", label: "Arbitrum" },
-    { id: "Optimism", label: "Optimism" },
-    { id: "Avalanche", label: "Avalanche" },
-    { id: "Polygon", label: "Polygon" },
-  ],
-  [
-    { id: "Base_Sepolia", label: "Base Sepolia" },
-    { id: "Ethereum_Sepolia", label: "Ethereum Sepolia" },
-    { id: "Arbitrum_Sepolia", label: "Arbitrum Sepolia" },
-    { id: "Optimism_Sepolia", label: "Optimism Sepolia" },
-    { id: "Avalanche_Fuji", label: "Avalanche Fuji" },
-    { id: "Polygon_Amoy_Testnet", label: "Polygon Amoy" },
-  ],
-);
 
 export type BrowserWalletSession = {
   adapter: BrowserAdapter;

@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 
 import type { SiteContract } from "@/lib/site-contracts";
 import { ARC } from "@/lib/arc-chain";
+import { BASE, BASE_LABEL } from "@/lib/base-chain";
 import { Nav } from "./Nav";
 import { useReveal } from "./useReveal";
 
@@ -60,6 +61,7 @@ const CONTRACTS_SRC = `${GITHUB}/tree/main/contracts`;
  * reason.
  */
 const ON_MAINNET = ARC.network === "mainnet";
+const BASE_ON_MAINNET = BASE.network === "mainnet";
 
 /**
  * The outline, and the only place it is declared — the construction
@@ -150,16 +152,23 @@ function Note({ children, title }: { children: ReactNode; title: string }) {
   );
 }
 
-export type SecurityPageProps = {
-  /** The deployment's own contracts, for §05. Empty where none is configured. */
-  contracts: SiteContract[];
-  /** How long a deposit stays payable, e.g. "30 days". Null if the read failed. */
+export type StockEscrowInfo = SiteContract & {
   holdWindow: string | null;
-  /** The rolling 24h release ceiling, e.g. "10,000 USDC". Null if the read failed. */
   dailyCeiling: string | null;
 };
 
-export function SecurityPage({ contracts, holdWindow, dailyCeiling }: SecurityPageProps) {
+export type SecurityPageProps = {
+  /** The deployment's own Arc contracts, for §05. Empty where none is configured. */
+  contracts: SiteContract[];
+  /** How long a USDC deposit stays payable, e.g. "30 days". Null if the read failed. */
+  holdWindow: string | null;
+  /** The rolling 24h USDC release ceiling, e.g. "10,000 USDC". Null if the read failed. */
+  dailyCeiling: string | null;
+  /** Base StockHandleEscrow address and live bounds, when configured. */
+  stockEscrow?: StockEscrowInfo | null;
+};
+
+export function SecurityPage({ contracts, holdWindow, dailyCeiling, stockEscrow }: SecurityPageProps) {
   // ponytail: third copy of this effect (LandingPage, DevelopersPage, here).
   // Extract to a useLenis hook next time a fourth page wants it — at three the
   // extraction is still smaller than the risk of touching two live pages.
@@ -206,8 +215,10 @@ export function SecurityPage({ contracts, holdWindow, dailyCeiling }: SecurityPa
               { label: "Who can freeze your funds", value: "Nobody. There is no pause button." },
               { label: "Who can empty the contracts", value: "Nobody. There is no withdraw-all." },
               {
-                label: "Network",
-                value: ON_MAINNET ? "Arc · real USDC, real money" : "Arc Testnet · test USDC only, no real funds",
+                label: "Networks",
+                value: ON_MAINNET
+                  ? `Arc (real USDC) · ${BASE_LABEL} (${BASE_ON_MAINNET ? "B20 stocks" : "test stocks"})`
+                  : `Arc Testnet (test USDC) · ${BASE_LABEL} (${BASE_ON_MAINNET ? "B20 stocks" : "test stocks"})`,
               },
             ].map((fact) => (
               <div className="bill-cell" key={fact.label}>
@@ -289,14 +300,16 @@ export function SecurityPage({ contracts, holdWindow, dailyCeiling }: SecurityPa
             {/* ── 02 ─────────────────────────────────────────────────────────── */}
             <Section id="waiting-money">
               <p>
-                You can pay someone who has never heard of Splitsy — you just type their email address or handle.
-                But a person who hasn&apos;t signed in yet has no wallet, so there is nowhere to send the money.
-                It waits in a contract called <code>HandleEscrow</code> until their first sign-in creates one.
+                You can send USDC on Arc — or Coinbase B20 tokenized stocks on {BASE_LABEL} — to someone who has
+                never heard of Splitsy; you just type their email address or handle. Because a person who
+                hasn&apos;t signed in yet has no wallet, there is nowhere to send it yet. USDC waits in{" "}
+                <code>HandleEscrow</code> on Arc, and tokenized shares wait in <code>StockHandleEscrow</code> on{" "}
+                {BASE_LABEL}, until their first sign-in creates a wallet.
               </p>
               <p>
-                This is the part people are rightly suspicious of, because for a while the money is in neither
-                person&apos;s hands. So here is the whole arrangement. Four things are true while it waits, and
-                none of them require trusting Splitsy to behave.
+                This is the part people are rightly suspicious of, because for a while the asset is in neither
+                person&apos;s hands. Both contracts share the exact same ownerless design. Four things are true
+                while it waits, and none of them require trusting Splitsy to behave.
               </p>
 
               <Subhead>You can take it back, at any moment</Subhead>
@@ -351,6 +364,22 @@ export function SecurityPage({ contracts, holdWindow, dailyCeiling }: SecurityPa
               <p>
                 A deposit larger than that ceiling is refused when you try to make it, rather than accepted and
                 then stuck. Better to be told no at the start than to find out later with the money already in.
+                On {BASE_LABEL}, <code>StockHandleEscrow</code> enforces the same rolling 24-hour wall by release
+                count
+                {stockEscrow?.dailyCeiling ? (
+                  <>
+                    {" "}
+                    (<strong>{stockEscrow.dailyCeiling}</strong>
+                    {stockEscrow.holdWindow ? (
+                      <>
+                        , with a <strong>{stockEscrow.holdWindow}</strong> hold window
+                      </>
+                    ) : null}
+                    )
+                  </>
+                ) : null}{" "}
+                because different stocks have different share prices, and verifies exact received balances on every
+                deposit so fee-on-transfer tokens are rejected outright.
               </p>
             </Section>
 
@@ -403,12 +432,24 @@ export function SecurityPage({ contracts, holdWindow, dailyCeiling }: SecurityPa
                     ),
                   },
                   {
-                    title: "An automatic payer spends only its own pocket money",
+                    title: "An automatic payer is capped inside the enclave",
                     body: (
                       <>
-                        If you set up an agent to pay a bill for you, it spends from a balance you transferred to
-                        it. Splitsy holds no permission on your own wallet on its behalf — so that balance is a
-                        hard ceiling no rule, bug, or broken server can go past.
+                        If you set up an agent to pay bills for you, it spends only from the balance you send it —
+                        Splitsy holds no allowance on your own wallet — and Privy&apos;s deny-by-default enclave
+                        policy pins its transactions to the exact chain and contract addresses, blocks native value
+                        transfers, and enforces your per-payment cap where the key is signed.
+                      </>
+                    ),
+                  },
+                  {
+                    title: "Tokenized stock transfers are verified and simulated first",
+                    body: (
+                      <>
+                        Every B20 stock on {BASE_LABEL} is matched by checksummed contract address against
+                        Coinbase&apos;s Tokenized Stocks catalog, never by ticker alone. Before your wallet prompt
+                        opens, Splitsy simulates the onchain transfer so issuer compliance blocks or pauses are
+                        caught before you sign.
                       </>
                     ),
                   },
@@ -437,8 +478,10 @@ export function SecurityPage({ contracts, holdWindow, dailyCeiling }: SecurityPa
               <Subhead>The one key we hold, and exactly what it can reach</Subhead>
               <p>
                 Somebody has to decide which wallet belongs to <code>alex@example.com</code>, and that somebody is
-                Splitsy. We hold a single key whose only job is to vouch for that link. It is the one piece of
-                trust in the whole system that is placed in us rather than in the code.
+                Splitsy. We hold a single attester key whose only job is to vouch for that link (for both{" "}
+                <code>HandleEscrow</code> on Arc and <code>StockHandleEscrow</code> on {BASE_LABEL}, each
+                domain-separated by chain and contract address). It is the one piece of trust in the whole system
+                that is placed in us rather than in the code.
               </p>
               <p>
                 Its reach is deliberately narrow: it can send a deposit that is still waiting in escrow to the
@@ -547,6 +590,17 @@ export function SecurityPage({ contracts, holdWindow, dailyCeiling }: SecurityPa
                       </>
                     ),
                   },
+                  {
+                    title: "Tokenized stocks carry issuer rules",
+                    body: (
+                      <>
+                        Coinbase B20 tokenized stocks on {BASE_LABEL} are subject to issuer-enforced onchain
+                        compliance policies, non-US jurisdiction eligibility, and issuer feature pauses. Splitsy
+                        cannot override those rules — if a recipient is restricted onchain, an escrowed stock
+                        deposit can always be reclaimed by the sender unconditionally.
+                      </>
+                    ),
+                  },
                 ]}
               />
               <Note title="And the biggest one">
@@ -576,15 +630,16 @@ export function SecurityPage({ contracts, holdWindow, dailyCeiling }: SecurityPa
                 anyone can read.
               </p>
 
-              {contracts.length > 0 && (
+              {(contracts.length > 0 || stockEscrow) && (
                 <>
                   <Subhead>The contracts this site is actually using</Subhead>
                   <p>
                     These are read from the running configuration, not typed into this page, so they cannot drift
-                    from what the app really writes to. Open one and you can see every payment it has ever made.
+                    from what the app really writes to. Open one and you can see every payment or deposit it has
+                    ever made.
                   </p>
                   <ul className="lp-rows m-0 list-none p-0" role="list">
-                    {contracts.map((contract) => (
+                    {[...contracts, ...(stockEscrow ? [stockEscrow] : [])].map((contract) => (
                       <li key={contract.label}>
                         <a
                           className="lp-row doc-row"
@@ -614,8 +669,9 @@ export function SecurityPage({ contracts, holdWindow, dailyCeiling }: SecurityPa
                         <a href={CONTRACTS_SRC} rel="noopener noreferrer" target="_blank">
                           contracts/
                         </a>
-                        . <code>HandleEscrow.sol</code> opens with a plain description of its own trust model,
-                        including the weakness in §04. We put it there before we put it here.
+                        . <code>HandleEscrow.sol</code> and <code>StockHandleEscrow.sol</code> open with a plain
+                        description of their trust model, including the weakness in §04. We put it there before we
+                        put it here.
                       </>
                     ),
                   },
@@ -625,10 +681,14 @@ export function SecurityPage({ contracts, holdWindow, dailyCeiling }: SecurityPa
                       <>
                         <a href={`${GITHUB}/blob/main/contracts/HandleEscrowSecurity.t.sol`} rel="noopener noreferrer" target="_blank">
                           HandleEscrowSecurity.t.sol
-                        </a>{" "}
-                        and{" "}
+                        </a>
+                        ,{" "}
                         <a href={`${GITHUB}/blob/main/contracts/HandleEscrowBounds.t.sol`} rel="noopener noreferrer" target="_blank">
                           HandleEscrowBounds.t.sol
+                        </a>
+                        , and{" "}
+                        <a href={`${GITHUB}/blob/main/contracts/StockHandleEscrow.t.sol`} rel="noopener noreferrer" target="_blank">
+                          StockHandleEscrow.t.sol
                         </a>{" "}
                         exist to prove the promises in §02 — including that a reclaim can never be blocked and
                         that a reused note always fails.

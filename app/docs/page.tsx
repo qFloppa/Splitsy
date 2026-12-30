@@ -4,8 +4,10 @@ import type { ReactNode } from "react";
 
 import { ARC_EXPLORER } from "@/lib/arc-explorer";
 import { ARC, ARC_LABEL, USDC_LABEL, forArcNetwork } from "@/lib/arc-chain";
+import { BASE, BASE_LABEL, forBaseNetwork } from "@/lib/base-chain";
 import { siteContracts } from "@/lib/site-contracts";
-import { bridgeSourceChains } from "@/lib/appkit-bridge";
+import { bridgeSourceChains } from "@/lib/bridge-chains";
+import { BASE_STOCK_ESCROW_ADDRESS, isStockEscrowConfigured } from "@/lib/stock-escrow";
 import { Nav } from "@/components/landing/Nav";
 
 import { DocsRail } from "./DocsRail";
@@ -66,7 +68,7 @@ export const dynamic = "force-dynamic";
 export const metadata = {
   title: "Splitsy Docs",
   description:
-    "User and technical documentation for Splitsy: IOUs, bill splitting, recurring payments, paying someone with no wallet, Circle Gateway cross-chain payments, and Arc settlement.",
+    "User and technical documentation for Splitsy: IOUs, Coinbase B20 tokenized stocks on Base, bill splitting, recurring payments, paying someone with no wallet, Circle Gateway cross-chain payments, and Arc settlement.",
 };
 
 /* ── the pieces a section is built from ─────────────────────────────────────── */
@@ -263,10 +265,11 @@ export default function DocsPage() {
             Everything users need to <span className="lp-headline-accent">understand Splitsy.</span>
           </h1>
           <p className="lp-lede mt-6 max-w-2xl">
-            Splitsy turns what people owe each other into USDC payments you can check. It takes a debt stated in one
-            sentence or a photographed receipt, works out who owes what, records it on Arc, lets payers settle from a
-            wallet they get by signing in, holds money for people who have not signed in yet, and collects recurring
-            tabs when a cycle becomes due.
+            Splitsy turns what people owe each other into USDC payments on Arc — and Coinbase B20 tokenized stock
+            transfers on Base — that you can verify onchain. It takes a debt stated in one sentence or a photographed
+            receipt, works out who owes what, lets payers settle from a wallet they get by signing in, holds USDC or
+            shares in escrow for people who have not signed in yet, and collects recurring tabs when a cycle becomes
+            due.
           </p>
 
           {/* The four facts a reader wants before the first section. It was a
@@ -276,9 +279,9 @@ export default function DocsPage() {
               as pairs. */}
           <dl className="bill-contents doc-glance">
             {[
-              { label: "Primary asset", value: "USDC" },
-              { label: "Network", value: `${ARC_LABEL} · ${USDC_LABEL}${forArcNetwork("", " only")}` },
-              { label: "Payment types", value: "IOUs, one-time bills and recurring tabs" },
+              { label: "Assets", value: `USDC (Arc) · ${forBaseNetwork("B20 stocks", "TestB20 stocks")} (${BASE_LABEL})` },
+              { label: "Networks", value: `${ARC_LABEL} · ${BASE_LABEL}` },
+              { label: "Payment types", value: "IOUs, tokenized stocks, one-time bills and recurring tabs" },
               {
                 label: "Cross-chain payment",
                 value: `Circle Gateway (${bridgeSourceChains.length} chains → Arc)`,
@@ -363,6 +366,16 @@ export default function DocsPage() {
                         <>
                           &quot;@dani owes me $42&quot; files a debt on Arc; &quot;I owe @dani $42&quot; pays it. No receipt, no
                           split screen — see <a href="#ious">IOUs</a>.
+                        </>
+                      ),
+                    },
+                    {
+                      title: "Tokenized stocks on Base",
+                      body: (
+                        <>
+                          Send fractional Coinbase B20 tokenized stocks on {BASE_LABEL}, ask a friend for shares, or escrow
+                          them to an unregistered handle right from the IOU tab — see{" "}
+                          <a href="#tokenized-stocks">Tokenized stocks on Base</a>.
                         </>
                       ),
                     },
@@ -707,7 +720,9 @@ export default function DocsPage() {
                 <p>
                   An IOU is a debt stated as one sentence. Pick a direction, name a person by handle, email or wallet address,
                   type an amount, and add a note if it needs one. There is no receipt to scan and no split to review, and it is
-                  the tab the app opens on.
+                  the tab the app opens on. The same IOU composer also switches to{" "}
+                  <a href="#tokenized-stocks">Stocks</a> for sending or requesting Coinbase B20 tokenized shares on{" "}
+                  {BASE_LABEL}.
                 </p>
                 <p>
                   The two directions are <strong>not</strong> two styles of the same record. They travel different rails,
@@ -791,6 +806,88 @@ export default function DocsPage() {
                   <a href="#net-settlement-treasury">net position</a> beside everything else. The only thing it lacks is a
                   receipt, so the <a href="#bill-verification">verification badge</a> reports &quot;genuine, no receipt&quot; —
                   there is no image to cross-check a total against.
+                </Note>
+              </Section>
+
+              <Section id="tokenized-stocks">
+                <p>
+                  Right beside USDC on Arc, the IOU tab moves <strong>Coinbase B20 (ERC-8056) tokenized stocks</strong> on{" "}
+                  <strong>{BASE_LABEL}</strong>. You can send fractional shares directly to a wallet or Splitsy handle, ask a
+                  friend for shares, or escrow shares to an X, Discord, or email handle before that person has ever signed in.
+                </p>
+                <Rows
+                  rows={[
+                    {
+                      title: "Verified catalog, address-first",
+                      body: (
+                        <>
+                          Every stock is indexed by its checksummed contract address from Coinbase&apos;s Tokenized Stocks API,
+                          never by ticker symbol alone (which can change onchain). Transfer preparation rejects any address not
+                          in the verified catalog.
+                        </>
+                      ),
+                    },
+                    {
+                      title: "Non-rebasing B20 math",
+                      body: (
+                        <>
+                          Raw ERC-20 units never mutate on stock splits or dividends. UI shares convert cleanly via the
+                          token&apos;s onchain <code>uiMultiplier</code> (<code>1e18</code> WAD) in exact BigInt arithmetic:{" "}
+                          <code>raw = floor(uiUnits × 1e18 / uiMultiplier)</code>.
+                        </>
+                      ),
+                    },
+                    {
+                      title: "Simulated onchain before you sign",
+                      body: (
+                        <>
+                          B20 <code>transfer()</code> can revert on issuer compliance restrictions or feature pauses. Splitsy
+                          runs <code>simulateContract(transfer)</code> onchain before opening your wallet prompt so blocked
+                          transfers fail early without wasting a signature.
+                        </>
+                      ),
+                    },
+                    {
+                      title: "Send, ask, or escrow by handle",
+                      body: (
+                        <>
+                          Send shares straight to a resolved wallet, create a <strong>stock ask</strong> so a friend can settle
+                          in one click, or deposit into <code>StockHandleEscrow</code> when the recipient has no Splitsy wallet
+                          yet — released automatically on their first sign-in and unconditionally reclaimable by you until then.
+                        </>
+                      ),
+                    },
+                    {
+                      title: "Holdings and activity in your wallet panel",
+                      body: (
+                        <>
+                          The wallet panel displays live {BASE_LABEL} stock holdings (converted via <code>balanceOfUI</code>)
+                          alongside direct transfers, stock asks, and escrow deposits, releases, and reclaims with explorer
+                          links.
+                        </>
+                      ),
+                    },
+                    {
+                      title: forBaseNetwork("Mainnet B20 compliance", "TestB20Stock on Base Sepolia"),
+                      body: forBaseNetwork(
+                        <>
+                          Coinbase B20 tokenized stocks are available only in eligible non-US jurisdictions and enforce
+                          compliance and transfer pauses directly inside the issuer&apos;s token contract on Base.
+                        </>
+                      ,
+                        <>
+                          On Base Sepolia, Splitsy uses <code>TestB20Stock</code> contracts with a built-in faucet so you can
+                          exercise fractional transfers, multipliers, asks, and escrow reclaim without real equity exposure.
+                        </>
+                      ),
+                    },
+                  ]}
+                />
+                <Note title="Non-US eligibility & issuer compliance">
+                  Tokenized stock transfers on Base are governed by Coinbase&apos;s B20 onchain compliance rules and are not
+                  intended for US persons. Because Splitsy cannot override issuer restrictions,{" "}
+                  <code>StockHandleEscrow</code> always lets the depositor call <code>reclaim</code> unconditionally if a
+                  recipient cannot receive the token.
                 </Note>
               </Section>
 
@@ -1003,6 +1100,14 @@ export default function DocsPage() {
                   If the relaying wallet runs out of USDC (Arc charges gas in USDC), releases simply stop happening: deposits
                   stay safe and reclaimable and the sign-in still succeeds. Money that is late is recoverable; money released
                   to the wrong wallet is not, so the failure is deliberately on the cautious side.
+                </p>
+                <p>
+                  On {BASE_LABEL}, <code>StockHandleEscrow</code> is the multi-token counterpart for{" "}
+                  <a href="#tokenized-stocks">Coinbase B20 tokenized stocks</a>. It preserves every invariant of{" "}
+                  <code>HandleEscrow</code> — immutable EIP-712 attester (domain-separated to{" "}
+                  <code>&quot;Splitsy StockHandleEscrow&quot;</code>), immutable hold window, rolling 24-hour release ceiling
+                  (count-based because stocks have differing prices), exact-balance check rejecting fee-on-transfer tokens, and
+                  unconditional sender <code>reclaim</code>.
                 </p>
 
                 <Subhead>A name with no key: derived slots</Subhead>
@@ -2353,7 +2458,14 @@ export default function DocsPage() {
                     ],
                     [
                       <code key="c">HandleEscrow</code>,
-                      "Holds USDC against a hash of someone's handle until they sign in, releases it to the wallet they arrive with, and lets the sender reclaim it at any time before that.",
+                      "Holds USDC on Arc against a hash of someone's handle until they sign in, releases it to the wallet they arrive with, and lets the sender reclaim it at any time before that.",
+                      <>
+                        <code>Deposited</code>, <code>Released</code>, <code>Reclaimed</code>
+                      </>,
+                    ],
+                    [
+                      <code key="c">StockHandleEscrow</code>,
+                      `Multi-token Base counterpart to HandleEscrow for Coinbase B20 tokenized stocks on ${BASE_LABEL}: immutable attester, hold window, rolling 24h count ceiling, exact-transfer check, and unconditional reclaim.`,
                       <>
                         <code>Deposited</code>, <code>Released</code>, <code>Reclaimed</code>
                       </>,
@@ -2372,13 +2484,17 @@ export default function DocsPage() {
                     ],
                   ]}
                 />
-                <Subhead>The live {ARC_LABEL} deployment</Subhead>
+                <Subhead>The live {ARC_LABEL} &amp; {BASE_LABEL} deployment</Subhead>
                 <pre className="doc-code">
                   {[
                     ...siteContracts().map((c) => [c.label, c.address]),
-                    ["USDC", ARC.usdcAddress],
+                    ["USDC (Arc)", ARC.usdcAddress],
+                    ...(isStockEscrowConfigured()
+                      ? [[`StockHandleEscrow (${BASE_LABEL})`, BASE_STOCK_ESCROW_ADDRESS]]
+                      : []),
+                    [`USDC (${BASE_LABEL})`, BASE.usdcAddress],
                   ]
-                    .map(([label, address]) => `${label.padEnd(19)} ${address}`)
+                    .map(([label, address]) => `${label.padEnd(28)} ${address}`)
                     .join("\n")}
                 </pre>
                 <p>
@@ -2471,8 +2587,9 @@ export default function DocsPage() {
                   <li>Receipt OCR data should be reviewed by the splitter before submission. The scanner is a convenience layer, not an accounting authority.</li>
                   <li>Bridge flows depend on the connected wallet signing each step and on Circle attestation for CCTP minting.</li>
                   <li>Payment reputation is consent-based and positive-only: a score can only be created by a payment the wallet itself made, and every entry is re-verifiable against the on-chain payment it commits to (see <a href="#payment-reputation">Payment Reputation</a>).</li>
-                  <li>An <a href="#autopay-agents">autopay agent</a> spends only the USDC you transferred to it — Splitsy holds no allowance on your own wallet for it — so its balance is a hard ceiling no rule, bug, or compromised server can exceed.</li>
+                  <li>An <a href="#autopay-agents">autopay agent</a> spends only the USDC you transferred to it — Splitsy holds no allowance on your own wallet for it — and Privy&apos;s deny-by-default enclave policy pins every allowed call to the exact chain and contract addresses, blocks native value transfers (closing Arc&apos;s native-USDC bypass), and enforces the per-payment cap inside the enclave.</li>
                   <li>Each settlement job uses three distinct wallets for client, provider, and evaluator, so the agent that is paid for a job is never the agent that decides it was done. The evaluator re-reads the registry on chain rather than trusting the provider&apos;s claim.</li>
+                  <li>Base B20 tokenized stock transfers enforce a strict checksummed-address catalog allowlist, exact BigInt WAD share math, and onchain <code>simulateContract(transfer)</code> preflight before signing; <code>StockHandleEscrow</code> rejects fee-on-transfer tokens via <code>received == amount</code> and enforces the same ownerless hold-window, rolling 24h ceiling, and unconditional reclaim invariants as <code>HandleEscrow</code>.</li>
                 </ul>
                 <Note title="Disclaimer & acknowledgments">
                   {forArcNetwork(
@@ -2508,6 +2625,14 @@ export default function DocsPage() {
                         Arc Testnet or Arc mainnet. Chain id, RPC, explorer, USDC and the Gateway contracts all follow from it.
                       </>,
                       "Testnet — the network where being wrong costs nothing.",
+                    ],
+                    [
+                      "Base network & stock escrow",
+                      <>
+                        Base Sepolia or Base Mainnet for <a href="#tokenized-stocks">Coinbase B20 tokenized stocks</a>, plus the{" "}
+                        <code>StockHandleEscrow</code> address for each network.
+                      </>,
+                      "Follows the Arc network setting (testnet by default); an unset stock escrow disables escrowed stock sends rather than guessing.",
                     ],
                     [
                       "Contract addresses",
